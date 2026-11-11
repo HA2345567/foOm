@@ -1,6 +1,7 @@
 # Logs
 logs
 *.log
+build_log.txt
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -36,6 +37,10 @@ dist-ssr
 # Packaging & builds
 apps/web/public/downloads/foom-setup.exe
 target-build/
+target-release-validation/
+apps/desktop/ui-react/public/__caption-test-speech.wav
+apps/desktop/ui-react/public/__autozoom-*.mp4
+apps/desktop/ui-react/public/__autozoom-*.json
 target/
 .cargo/
 .codex/
