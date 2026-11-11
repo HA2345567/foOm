@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "foOom",
+  "productName": "foOm",
   "version": "0.2.0",
   "identifier": "com.foom.desktop",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "foOom Studio",
+        "title": "foOm Studio",
         "width": 1280,
         "height": 800,
         "minWidth": 900,
@@ -54,9 +54,16 @@
     "publisher": "Harsh Bhardwaj",
     "copyright": "Copyright (c) 2026 Harsh Bhardwaj. Licensed under MIT.",
     "shortDescription": "Open-source screen recorder and editor",
-    "longDescription": "foOom is an open-source-first screen recorder and focused video editor. Windows is the first supported platform; macOS and Linux capture support is under development.",
+    "longDescription": "foOm is an open-source screen recorder and focused video editor for Windows.",
     "windows": {
       "nsis": {
+        "template": "installer/installer.nsi",
+        "installerHooks": "installer/theme.nsh",
+        "compression": "zlib",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "installer/header.bmp",
+        "sidebarImage": "installer/sidebar.bmp",
         "installMode": "currentUser",
         "languages": ["English"],
         "displayLanguageSelector": false

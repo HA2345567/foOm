@@ -1,5 +1,7 @@
 import { Link, Outlet, createRootRoute } from "@tanstack/react-router";
 import { I18nProvider } from "@/contexts/I18nContext";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { Toaster } from "@/components/ui/sonner";
 
 function NotFoundComponent() {
   return (
@@ -31,7 +33,10 @@ export const Route = createRootRoute({
 function RootComponent() {
   return (
     <I18nProvider>
-      <Outlet />
+      <TooltipProvider>
+        <Outlet />
+        <Toaster theme="dark" className="pointer-events-auto" />
+      </TooltipProvider>
     </I18nProvider>
   );
 }

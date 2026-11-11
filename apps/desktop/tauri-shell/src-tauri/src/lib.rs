@@ -152,11 +152,11 @@ fn acquire_single_instance_lock() -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             FindWindowW, SetForegroundWindow, ShowWindow, SW_SHOW,
         };
-        let overlay_title: Vec<u16> = "foOom Recording Controls"
+        let overlay_title: Vec<u16> = "foOm Recording Controls"
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
-        let main_title: Vec<u16> = "foOom Studio"
+        let main_title: Vec<u16> = "foOm Studio"
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
@@ -214,9 +214,9 @@ fn install_main_window_menu(app: &tauri::App) -> tauri::Result<()> {
         .build()?;
     let help_menu = SubmenuBuilder::new(handle, "Help")
         .about_with_text(
-            "About foOom",
+            "About foOm",
             Some(AboutMetadata {
-                name: Some("foOom".to_string()),
+                name: Some("foOm".to_string()),
                 version: Some(env!("CARGO_PKG_VERSION").to_string()),
                 authors: Some(vec!["Harsh Bhardwaj".to_string()]),
                 comments: Some(
@@ -675,7 +675,7 @@ fn ensure_recording_overlay(app: tauri::AppHandle, visible: bool) -> Result<(), 
         label,
         WebviewUrl::App("index.html?windowType=hud-overlay".into()),
     )
-    .title("foOom Recording Controls")
+    .title("foOm Recording Controls")
     .inner_size(overlay_width, overlay_height)
     .position(x, y)
     .resizable(false)
@@ -808,7 +808,7 @@ fn ensure_countdown_overlay(app: &tauri::AppHandle) -> Result<(), String> {
         label,
         WebviewUrl::App("index.html?windowType=countdown-overlay&value=0".into()),
     )
-    .title("foOom Recording Countdown")
+    .title("foOm Recording Countdown")
     .inner_size(size.width as f64 / scale, size.height as f64 / scale)
     .position(position.x as f64 / scale, position.y as f64 / scale)
     .resizable(false)
@@ -1134,7 +1134,7 @@ struct ProjectFileResult {
 #[tauri::command]
 fn open_project_file_picker() -> Result<Option<ProjectFileResult>, String> {
     let file = rfd::FileDialog::new()
-        .add_filter("foOom Project", &["foom", "json"])
+        .add_filter("foOm Project", &["foom", "json", "openscreen"])
         .pick_file();
 
     let Some(path) = file else {
@@ -1177,7 +1177,7 @@ fn save_project_file(
             format!("{}.json", default_name.trim_end_matches(".foom"))
         };
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("foOom Project", &["json"])
+            .add_filter("foOm Project", &["foom", "json"])
             .set_file_name(&default_name)
             .save_file()
         else {
@@ -1691,7 +1691,7 @@ fn save_to_downloads(
 
 pub fn run() {
     if !acquire_single_instance_lock() {
-        eprintln!("foOom is already running; exiting duplicate launch.");
+        eprintln!("foOm is already running; exiting duplicate launch.");
         return;
     }
 

@@ -1,5 +1,8 @@
 import { SoundtrackPreview } from "./SoundtrackPreview";
+import { NoiseReductionPreview } from "./NoiseReductionPreview";
 import type { Soundtrack } from "@/lib/soundtrack";
+import { captionsToSrt, retimeCaptions } from "@/lib/captionExport";
+import { CAPTION_MODEL_NOTICE } from "@/lib/localTranscription";
 import type { Span } from "dnd-timeline";
 import "./editor-studio.css";
 import {
@@ -12,7 +15,6 @@ import {
   Image as ImageIcon,
   Download,
   Settings2,
-  Clapperboard,
 } from "lucide-react";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Panel, Group as PanelGroup, Separator as PanelResizeHandle } from "react-resizable-panels";
@@ -102,7 +104,8 @@ import {
   toFileUrl,
   validateProjectData,
 } from "./projectPersistence";
-import { SettingsPanel } from "./SettingsPanel";
+import { SettingsPanel, type SettingsPanelMode } from "./SettingsPanel";
+import { LayoutControls } from "./LayoutControls";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
@@ -237,6 +240,7 @@ export default function VideoEditor() {
   } = editorState;
 
   // Non-undoable state
+  const [inspectorMode, setInspectorMode] = useState<SettingsPanelMode>("background");
   const [videoPath, setVideoPath] = useState<string | null>(null);
   const [videoSourcePath, setVideoSourcePath] = useState<string | null>(null);
   const [webcamVideoPath, setWebcamVideoPath] = useState<string | null>(null);
@@ -431,6 +435,8 @@ export default function VideoEditor() {
   const nextAnnotationIdRef = useRef(1);
   const nextAnnotationZIndexRef = useRef(1);
   const isAutoCaptioningRef = useRef(false);
+  const captionAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => captionAbortRef.current?.abort(), []);
   const isExportStartingRef = useRef(false);
   const [isAutoCaptioning, setIsAutoCaptioning] = useState(false);
   const [showAutoCaptionsDialog, setShowAutoCaptionsDialog] = useState(false);
@@ -1211,23 +1217,24 @@ export default function VideoEditor() {
         cursorTelemetry,
         totalMs,
         existingRegions,
-        // 5% of total duration per suggestion — smaller spans allow more non-overlapping zones
-        defaultDurationMs: Math.max(1500, Math.round(totalMs * 0.05)),
+        // Give each smart zoom enough room to land and hold, even in shorter clips.
+        defaultDurationMs: Math.max(3600, Math.round(totalMs * 0.05)),
       });
       return suggestions.map((suggestion) => ({
         id: `zoom-${nextZoomIdRef.current++}`,
         startMs: Math.round(suggestion.span.start),
         endMs: Math.round(suggestion.span.end),
+        anchorTimeMs: suggestion.anchorTimeMs,
         depth: DEFAULT_ZOOM_DEPTH,
         customScale: ZOOM_DEPTH_SCALES[DEFAULT_ZOOM_DEPTH],
         focus: clampFocusToDepth(suggestion.focus, DEFAULT_ZOOM_DEPTH),
-        // Suggested smart-zoom regions stay focused on the live cursor path,
-        // while manually placed zooms keep the editor's explicit focus choice.
+        // Pin generated regions to click targets unless cursor-follow is explicitly enabled.
         focusMode: "auto" as const,
+        followCursor: autoFocusAll,
         source: "auto" as const,
       }));
     },
-    [cursorTelemetry, duration],
+		[cursorTelemetry, duration, autoFocusAll],
   );
 
   // Auto-suggest zooms once per fresh recording (no existing zooms, telemetry
@@ -1296,6 +1303,7 @@ export default function VideoEditor() {
         zoomRegions: prev.zoomRegions.map((region) => ({
           ...region,
           focusMode: on ? "auto" : "manual",
+          followCursor: on,
         })),
       }));
     },
@@ -1932,10 +1940,6 @@ export default function VideoEditor() {
       const isInput =
         e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
 
-      if (e.key === "Tab" && !isInput) {
-        e.preventDefault();
-      }
-
       if (matchesShortcut(e, shortcuts.playPause, isMac)) {
         // Let space pass through inside inputs/textareas.
         if (isInput) {
@@ -2222,6 +2226,7 @@ export default function VideoEditor() {
             width: exportWidth,
             height: exportHeight,
             bitrate,
+            frameRate,
           } = calculateMp4ExportSettings({
             quality,
             sourceWidth: effectiveSourceDimensions.width,
@@ -2234,7 +2239,7 @@ export default function VideoEditor() {
             webcamVideoUrl: webcamVideoPath || undefined,
             width: exportWidth,
             height: exportHeight,
-            frameRate: 60,
+            frameRate,
             bitrate,
             codec: "avc1.640033",
             wallpaper,
@@ -2310,7 +2315,7 @@ export default function VideoEditor() {
               sourcePath: videoSourcePath ?? videoPath,
               width: exportWidth,
               height: exportHeight,
-              frameRate: 60,
+              frameRate,
               codec: "avc1.640033",
               bitrate,
             });
@@ -2491,10 +2496,12 @@ export default function VideoEditor() {
       const maxW = Math.max(minW, maxWords);
 
       isAutoCaptioningRef.current = true;
+      captionAbortRef.current = new AbortController();
       setIsAutoCaptioning(true);
       toast.loading(t("autoCaptions.generating"), { id: AUTO_CAPTION_PROGRESS_TOAST_ID });
       try {
-        const { samples, truncated, durationSec } = await extractMono16kFromVideoUrl(videoPath);
+        const { samples, truncated, durationSec } = await extractMono16kFromVideoUrl(videoPath, captionAbortRef.current?.signal);
+        if (captionAbortRef.current?.signal.aborted) throw new DOMException("Caption generation cancelled.", "AbortError");
         if (!Number.isFinite(durationSec) || durationSec <= 0 || samples.length < 800) {
           toast.dismiss(AUTO_CAPTION_PROGRESS_TOAST_ID);
           toast.error(t("autoCaptions.noAudio"));
@@ -2512,6 +2519,7 @@ export default function VideoEditor() {
         const trimRegionsForTranscribe = shiftTrimRegionsMsForCaptionBuffer(trimRegions, trimMs);
 
         const transcribeOptions = {
+          signal: captionAbortRef.current?.signal,
           onStatus: (phase: "model" | "transcribe") => {
             if (phase === "model") {
               toast.loading(t("autoCaptions.loadingModel"), {
@@ -2600,9 +2608,11 @@ export default function VideoEditor() {
         console.error(e);
         toast.dismiss(AUTO_CAPTION_PROGRESS_TOAST_ID);
         const detail = e instanceof Error ? e.message : String(e);
-        toast.error(t("autoCaptions.failed"), { description: detail });
+        if (e instanceof DOMException && e.name === "AbortError") toast.info("Caption generation cancelled.");
+        else toast.error(t("autoCaptions.failed"), { description: detail });
       } finally {
         isAutoCaptioningRef.current = false;
+        captionAbortRef.current = null;
         setIsAutoCaptioning(false);
       }
     },
@@ -2656,6 +2666,7 @@ export default function VideoEditor() {
           <DialogHeader>
             <DialogTitle>{t("autoCaptions.dialogTitle")}</DialogTitle>
             <DialogDescription>{t("autoCaptions.dialogDescription")}</DialogDescription>
+            <p className="text-xs text-zinc-400">{CAPTION_MODEL_NOTICE}</p>
           </DialogHeader>
           <div className="grid gap-4 py-2">
             <div className="grid gap-2">
@@ -2735,11 +2746,14 @@ export default function VideoEditor() {
           className="flex items-center gap-2.5 pl-0.5"
           style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
         >
-          <span className="studio-brand-symbol" aria-hidden="true">
-            <Clapperboard size={19} strokeWidth={2.2} />
-          </span>
+          <img
+            src="/app-icon.png"
+            className="studio-brand-symbol object-contain"
+            alt=""
+            aria-hidden="true"
+          />
           <span className="studio-wordmark">
-            foOom<span>studio</span>
+            foOm<span>studio</span>
           </span>
           <div className="studio-document-label">
             <strong>
@@ -2992,9 +3006,11 @@ export default function VideoEditor() {
           <PanelGroup orientation="vertical" className="h-full w-full min-h-0">
             <Panel defaultSize="74%" minSize="50%" maxSize="84%">
               <PanelGroup orientation="horizontal" className="h-full w-full">
-                <Panel defaultSize="29%" minSize="25%" maxSize="42%" className="h-full">
+                <Panel defaultSize="35%" minSize="30%" maxSize="44%" className="h-full">
                   <div className="editor-settings-rail h-full">
                     <SettingsPanel
+                      onPanelModeChange={setInspectorMode}
+                      layoutControlsInPreview
                       selected={wallpaper}
                       onWallpaperChange={(w) => pushState({ wallpaper: w })}
                       selectedZoomDepth={
@@ -3069,6 +3085,8 @@ export default function VideoEditor() {
                       onWebcamLayoutPresetChange={(preset) =>
                         pushState({
                           webcamLayoutPreset: preset,
+                          webcamSizePreset: preset === "split-screen" ? 30 : webcamSizePreset,
+                          ...(preset === "split-screen" ? { padding: 0, paddingEdges: undefined } : {}),
                           webcamPosition: preset === "picture-in-picture" ? webcamPosition : null,
                         })
                       }
@@ -3180,6 +3198,32 @@ export default function VideoEditor() {
                       onGenerateCaptions={() => setShowAutoCaptionsDialog(true)}
                       isGeneratingCaptions={isAutoCaptioning}
                       onAddCaption={handleAddCaption}
+                      onExportCaptions={async () => {
+                        try {
+                        const captions = annotationRegions.filter(region => region.type === "text")
+                          .map(region => ({ startSec: region.startMs / 1000, endSec: region.endMs / 1000, text: region.textContent || region.content }));
+                        const text = captionsToSrt(retimeCaptions(captions, duration * 1000, trimRegions, speedRegions));
+                        if (!text) { toast.info("No captions remain in the exported timeline."); return; }
+                        const nativeApi = window.electronAPI || window.foomNative;
+                        if (nativeApi?.pickExportSavePath && nativeApi?.writeExportToPath) {
+                          const destination = await nativeApi.pickExportSavePath("foOm-captions.srt");
+                          if (destination.canceled) return;
+                          if (!destination.success || !destination.path) throw new Error("Could not select a captions destination.");
+                          const result = await nativeApi.writeExportToPath(new TextEncoder().encode(text).buffer, destination.path);
+                          if (!result.success) throw new Error("Could not save captions. Check free disk space and destination access.");
+                          toast.success("Captions saved.");
+                        } else {
+                          const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement("a");
+                          a.href = url;
+                          a.download = "foOm-captions.srt";
+                          a.click();
+                          URL.revokeObjectURL(url);
+                          toast.success("Captions exported.");
+                        }
+                        } catch (error) { toast.error(String(error)); }
+                      }}
                       onAddBlur={handleAddBlur}
                       onSelectZoom={handleSelectZoom}
                       onSelectTrim={handleSelectTrim}
@@ -3190,15 +3234,15 @@ export default function VideoEditor() {
                   </div>
                 </Panel>
                 <PanelResizeHandle className="editor-resize-handle w-1 cursor-col-resize" />
-                <Panel defaultSize="71%" minSize="58%" className="h-full min-w-0">
-                  <div className="editor-main-deck h-full min-h-0 relative">
+                <Panel defaultSize="65%" minSize="56%" className="h-full min-w-0">
+                  <div className="editor-main-deck h-full min-h-0 relative flex flex-col">
                     {!isFullscreen && (
                       <div className="studio-preview-heading">
                         <span>Canvas preview</span>
                         <span>{aspectRatio === "native" ? "Original ratio" : aspectRatio}</span>
                       </div>
                     )}
-                    <div className="editor-preview-zone min-w-0 h-full">
+                    <div className="editor-preview-zone min-w-0 min-h-0 flex-1">
                       <div
                         ref={playerContainerRef}
                         className={
@@ -3302,6 +3346,24 @@ export default function VideoEditor() {
                         </div>
                       </div>
                     </div>
+                    {inspectorMode === "layout" && webcamVideoPath && !isFullscreen && (
+                      <LayoutControls preset={webcamLayoutPreset} size={webcamSizePreset} shape={webcamMaskShape}
+                        mirrored={webcamMirrored} reactive={webcamReactiveZoom} position={webcamPosition ?? null}
+                        padding={padding} radius={borderRadius} background={wallpaper}
+                        onSize={value => updateState({ webcamSizePreset: value })}
+                        onShape={value => pushState({ webcamMaskShape: value })}
+                        onMirror={value => pushState({ webcamMirrored: value })}
+                        onReactive={value => pushState({ webcamReactiveZoom: value })}
+                        onPosition={value => pushState({ webcamPosition: value })}
+                        onPadding={value => updateState({ padding: value, paddingEdges: undefined })}
+                        onRadius={value => updateState({ borderRadius: value })}
+                        onBackground={value => pushState({ wallpaper: value })} onCommit={commitState}
+                        onReset={target => target === "camera"
+                          ? pushState({ webcamSizePreset: webcamLayoutPreset === "split-screen" ? 30 : 25,
+                              webcamPosition: null, webcamMirrored: false, webcamReactiveZoom: true, webcamMaskShape: "rectangle" })
+                          : pushState({ padding: 50, paddingEdges: undefined, borderRadius: 12, wallpaper: "#303238" })}
+                      />
+                    )}
                   </div>
                 </Panel>
               </PanelGroup>
@@ -3382,6 +3444,8 @@ export default function VideoEditor() {
       )}
 
       <SoundtrackPreview video={videoPlaybackRef.current?.video ?? null} track={soundtrack} />
+      {isAutoCaptioning && <Button className="fixed bottom-5 left-5 z-50" variant="secondary" onClick={() => captionAbortRef.current?.abort()}>Cancel captions</Button>}
+      <NoiseReductionPreview video={videoPlaybackRef.current?.video ?? null} enabled={noiseReductionEnabled} amount={noiseReductionAmount} />
       <ExportDialog
         isOpen={showExportDialog}
         onClose={() => setShowExportDialog(false)}

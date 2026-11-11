@@ -308,7 +308,18 @@ function SettingsRoute() {
             >
               <ChevronLeft size={16} />
             </button>
-            <div><span className="settings-wordmark">foOom<span>●</span></span><p className="settings-brand-caption">Your recording studio</p></div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <img
+                  src="/app-icon.png"
+                  className="h-7 w-7 shrink-0 rounded-lg object-contain"
+                  alt=""
+                  aria-hidden="true"
+                />
+                <span className="settings-wordmark">foOm</span>
+              </div>
+              <p className="settings-brand-caption">Your recording studio</p>
+            </div>
           </div>
 
           {/* Navigation tabs */}
@@ -356,7 +367,7 @@ function SettingsRoute() {
         {/* Version footer */}
         <div className="settings-sidebar-footer">
           <span className="settings-status-dot" /> Local by default
-          <p>foOom · v0.2.0 beta</p>
+          <p>foOm · v0.2.0 beta</p>
         </div>
       </aside>
 
@@ -376,7 +387,7 @@ function SettingsRoute() {
                 </p>
               </div>
 
-              <div className="bg-[#101015]/60 border border-white/5 rounded-2xl p-6 space-y-6">
+              <div className="bg-[#101015]/60 border border-white/5 rounded-xl p-6 space-y-6">
                 {/* Mic Switch */}
                 <div className="flex items-center justify-between pb-6 border-b border-white/5">
                   <div className="space-y-1 pr-4">
@@ -481,7 +492,7 @@ function SettingsRoute() {
                 </p>
               </div>
 
-              <div className="bg-[#101015]/60 border border-white/5 rounded-2xl p-6 space-y-6">
+              <div className="bg-[#101015]/60 border border-white/5 rounded-xl p-6 space-y-6">
                 {/* Configurable shortcuts list */}
                 <div className="space-y-1">
                   <h3 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-3">
@@ -647,16 +658,16 @@ function SettingsRoute() {
                 </p>
               </div>
 
-              <div className="bg-[#101015]/60 border border-white/5 rounded-2xl p-8 space-y-6 text-center flex flex-col items-center">
+              <div className="bg-[#101015]/60 border border-white/5 rounded-xl p-8 space-y-6 text-center flex flex-col items-center">
                 <img
                   src="/app-icon.png"
                   alt=""
                   aria-hidden="true"
-                  className="w-16 h-16 rounded-2xl mb-2 shadow-lg"
+                  className="w-16 h-16 rounded-xl mb-2 shadow-lg"
                 />
 
                 <div className="space-y-1">
-                  <h3 className="text-lg font-bold text-white">foOom Studio</h3>
+                  <h3 className="text-lg font-bold text-white">foOm Studio</h3>
                   <p className="text-xs text-zinc-500">Version 0.2.0 · Desktop beta</p>
                 </div>
 
@@ -672,7 +683,7 @@ function SettingsRoute() {
                 </div>
 
                 <p className="text-xs text-zinc-500 max-w-md">
-                  Copyright 2026 Harsh Bhardwaj. Licensed under the MIT License. foOom automatically applies
+                  Copyright 2026 Harsh Bhardwaj. Licensed under the MIT License. foOm automatically applies
                   smart zoom, focus, and cinematic overlays to screen recordings.
                 </p>
               </div>

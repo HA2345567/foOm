@@ -153,6 +153,21 @@ beforeEach(() => {
 });
 
 describe("LaunchWindow controls", () => {
+  it("keeps switching edges when saving the previous placement never responds", async () => {
+    mocks.nativePersistPlacement.mockImplementation(() => new Promise(() => {}));
+    renderToolbar();
+    fireEvent.click(screen.getByRole("button", { name: "Choose toolbar position" }));
+    fireEvent.click(screen.getByTestId("launch-tray-position-left"));
+    await waitFor(() => expect(mocks.nativePersistPlacement).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("button", { name: "Choose toolbar position" }));
+    fireEvent.click(screen.getByTestId("launch-tray-position-top"));
+    await waitFor(() => {
+      expect(mocks.nativeSetHudSize.mock.calls.some((args) => args[2] === "top")).toBe(true);
+    });
+    mocks.nativePersistPlacement.mockResolvedValue({ success: true });
+  });
+
   it("maps each position choice to a native HUD size request", async () => {
     renderToolbar();
 
@@ -177,11 +192,14 @@ describe("LaunchWindow controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "tooltips.pauseRecording" }));
     expect(recorder.togglePaused).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "tooltips.restartRecording" }));
-    expect(recorder.restartRecording).toHaveBeenCalledOnce();
+    expect(recorder.restartRecording).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Keep recording" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Finish or discard this recording" }));
+    fireEvent.click(screen.getByRole("button", { name: "tooltips.restartRecording" }));
     fireEvent.click(screen.getByRole("button", { name: "Discard & record again" }));
-    expect(recorder.cancelRecording).toHaveBeenCalledOnce();
+    expect(recorder.restartRecording).toHaveBeenCalledOnce();
+    expect(recorder.cancelRecording).not.toHaveBeenCalled();
   });
 
   it("starts recording, opens the source picker and opens the editor from idle", async () => {
@@ -213,6 +231,20 @@ describe("LaunchWindow controls", () => {
     expect(recorder.setCursorCaptureMode).toHaveBeenCalledWith("editable-overlay");
   });
 
+  it("expands the native surface for confirmation and discards without retaking", async () => {
+    mocks.recorder = makeRecorderState({ recording: true });
+    renderToolbar();
+    fireEvent.click(screen.getByRole("button", { name: "Finish or discard this recording" }));
+    await waitFor(() => expect(mocks.nativeSetHudSize).toHaveBeenCalledWith(
+      expect.any(Number), expect.any(Number), "bottom", false,
+    ));
+    const calls = mocks.nativeSetHudSize.mock.calls;
+    expect(calls.some(([width, height]) => width >= 440 && height >= 420)).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Discard recording" }));
+    expect(mocks.recorder.cancelRecording).toHaveBeenCalledOnce();
+    expect(mocks.recorder.restartRecording).not.toHaveBeenCalled();
+  });
+
   it("hides the HUD while idle and closes immediately while idle", () => {
     renderToolbar();
 
@@ -240,13 +272,13 @@ describe("LaunchWindow controls", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Close foOom and choose what to do with this recording",
+        name: "Close foOm and choose what to do with this recording",
       }),
     );
-    expect(await screen.findByRole("heading", { name: "Close foOom?" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Close foOm?" })).toBeInTheDocument();
     expect(mocks.nativeCloseHud).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Discard recording and close foOom" }));
+    fireEvent.click(screen.getByRole("button", { name: "Discard recording and close foOm" }));
     expect(recorder.cancelRecording).toHaveBeenCalledOnce();
     expect(mocks.nativeCloseHud).not.toHaveBeenCalled();
 
@@ -266,7 +298,7 @@ describe("LaunchWindow controls", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Close foOom and choose what to do with this recording",
+        name: "Close foOm and choose what to do with this recording",
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Save recording and open editor" }));
@@ -282,10 +314,10 @@ describe("LaunchWindow controls", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Close foOom and choose what to do with this recording",
+        name: "Close foOm and choose what to do with this recording",
       }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Discard recording and close foOom" }));
+    fireEvent.click(screen.getByRole("button", { name: "Discard recording and close foOm" }));
     expect(recorder.cancelRecording).toHaveBeenCalledOnce();
     expect(mocks.nativeCloseHud).not.toHaveBeenCalled();
 
