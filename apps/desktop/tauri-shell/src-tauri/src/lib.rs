@@ -24,8 +24,7 @@ use std::sync::{
 };
 use tauri::menu::{AboutMetadata, MenuBuilder, SubmenuBuilder};
 use tauri::{
-    Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent,
-    WebviewUrl, WebviewWindowBuilder,
+    Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindowBuilder,
 };
 
 static ACTIVE_EXPORTS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
@@ -54,7 +53,6 @@ static SINGLE_INSTANCE_MUTEX: OnceLock<usize> = OnceLock::new();
 
 #[cfg(windows)]
 fn allow_window_in_capture(window: &tauri::WebviewWindow) -> Result<(), String> {
-    use windows_sys::Win32::Graphics::Dwm::DwmFlush;
     use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_NONE};
 
     match window.hwnd() {
@@ -65,7 +63,6 @@ fn allow_window_in_capture(window: &tauri::WebviewWindow) -> Result<(), String> 
                 let error = std::io::Error::last_os_error();
                 return Err(format!("Could not clear foOom capture exclusion: {error}"));
             }
-            let _ = unsafe { DwmFlush() };
             Ok(())
         }
         Err(error) => Err(format!("Failed to resolve foOom overlay HWND: {error}")),
@@ -74,7 +71,6 @@ fn allow_window_in_capture(window: &tauri::WebviewWindow) -> Result<(), String> 
 
 #[cfg(windows)]
 fn exclude_recording_overlay_from_capture(window: &tauri::WebviewWindow) -> Result<(), String> {
-    use windows_sys::Win32::Graphics::Dwm::DwmFlush;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
     };
@@ -88,7 +84,6 @@ fn exclude_recording_overlay_from_capture(window: &tauri::WebviewWindow) -> Resu
             std::io::Error::last_os_error()
         ));
     }
-    let _ = unsafe { DwmFlush() };
     Ok(())
 }
 
@@ -167,10 +162,10 @@ fn acquire_single_instance_lock() -> bool {
             .collect();
         unsafe {
             let mut hwnd = FindWindowW(std::ptr::null(), overlay_title.as_ptr());
-            if hwnd == std::ptr::null_mut() {
+            if hwnd.is_null() {
                 hwnd = FindWindowW(std::ptr::null(), main_title.as_ptr());
             }
-            if hwnd != std::ptr::null_mut() {
+            if !hwnd.is_null() {
                 ShowWindow(hwnd, SW_SHOW);
                 SetForegroundWindow(hwnd);
             }
@@ -367,11 +362,12 @@ async fn start_recording(
     .await
     .map_err(|e| format!("Recording startup failed: {e}"))??;
 
-    // Keep the on-screen toolbar available to control recording while excluding
-    // its transparent top-level window from captured frames.
+    // Keep the stop control reachable. Capture-affinity can fail on some
+    // Windows systems (for example with ERROR_NOT_ENOUGH_MEMORY), so it must
+    // never prevent the recording itself from starting.
     if let Some(window) = app.get_webview_window("recording-overlay") {
         if let Err(error) = exclude_recording_overlay_from_capture(&window) {
-            eprintln!("Failed to exclude recorder controls from capture: {error}");
+            eprintln!("Could not exclude the recorder toolbar from screen capture: {error}");
         }
     }
 
@@ -414,7 +410,6 @@ fn discard_recording_sidecar(kind: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-#[cfg(windows)]
 fn pause_recording(active: tauri::State<'_, ActiveCaptureSession>) -> Result<(), String> {
     active
         .0
@@ -427,7 +422,6 @@ fn pause_recording(active: tauri::State<'_, ActiveCaptureSession>) -> Result<(),
 }
 
 #[tauri::command]
-#[cfg(windows)]
 fn resume_recording(active: tauri::State<'_, ActiveCaptureSession>) -> Result<(), String> {
     active
         .0
@@ -440,8 +434,8 @@ fn resume_recording(active: tauri::State<'_, ActiveCaptureSession>) -> Result<()
 }
 
 #[tauri::command]
-#[cfg(windows)]
 async fn stop_recording(
+    app: tauri::AppHandle,
     mic_audio_bytes: Option<Vec<u8>>,
     camera_video_bytes: Option<Vec<u8>>,
     camera_mime_type: Option<String>,
@@ -449,7 +443,7 @@ async fn stop_recording(
     active: tauri::State<'_, ActiveCaptureSession>,
 ) -> Result<db::Project, String> {
     let session_state = active.0.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let session = session_state
             .lock()
             .map_err(|_| "Capture session state is unavailable".to_string())?
@@ -467,11 +461,19 @@ async fn stop_recording(
         db::get_project(&id).map_err(|error| error.to_string())
     })
     .await
-    .map_err(|e| format!("Recording finalization failed: {e}"))?
+    .map_err(|e| format!("Recording finalization failed: {e}"))?;
+
+    for label in ["recording-overlay", "countdown-overlay"] {
+        if let Some(window) = app.get_webview_window(label) {
+            if let Err(error) = allow_window_in_capture(&window) {
+                eprintln!("Could not restore capture affinity for {label}: {error}");
+            }
+        }
+    }
+    result
 }
 
 #[tauri::command]
-#[cfg(windows)]
 fn cancel_recording(active: tauri::State<'_, ActiveCaptureSession>) -> Result<(), String> {
     let session = active
         .0
@@ -487,14 +489,78 @@ const CAPTURE_UNAVAILABLE: &str = "Native screen capture is not supported on thi
 
 #[cfg(not(windows))]
 #[tauri::command]
-async fn start_recording(_options: Option<serde_json::Value>) -> Result<String, String> {
-    Err(CAPTURE_UNAVAILABLE.to_string())
+async fn start_recording(
+    options: Option<serde_json::Value>,
+    active: tauri::State<'_, ActiveCaptureSession>,
+) -> Result<String, String> {
+    let state = active.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let options = options.unwrap_or_default();
+        let source = options
+            .get("source")
+            .unwrap_or(&serde_json::Value::Null)
+            .clone();
+        let source_kind = match options.get("sourceType").and_then(|value| value.as_str()) {
+            Some("area" | "region" | "browser") => CaptureSourceKind::Region,
+            Some("window") => CaptureSourceKind::Window,
+            _ => CaptureSourceKind::Display,
+        };
+        let request = CaptureRequest {
+            source_kind,
+            source_id: source
+                .get("id")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned),
+            region: options
+                .get("region")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|error| format!("Invalid capture region: {error}"))?,
+            system_audio: options
+                .get("systemAudioEnabled")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false),
+            cursor_mode: if options
+                .get("cursorEnabled")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false)
+            {
+                CursorCaptureMode::EditableTelemetry
+            } else {
+                CursorCaptureMode::BakedIntoVideo
+            },
+            ..CaptureRequest::default()
+        };
+        let mut guard = state
+            .lock()
+            .map_err(|_| "Capture session state unavailable".to_string())?;
+        if guard.is_some() {
+            return Err("Capture is already running".to_string());
+        }
+        let session = NativeBackend
+            .start(request)
+            .map_err(|error| error.to_string())?;
+        let id = session.id().to_string();
+        *guard = Some(session);
+        Ok(id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(not(windows))]
 #[tauri::command]
 fn list_capture_sources() -> Result<Vec<serde_json::Value>, String> {
-    Err(CAPTURE_UNAVAILABLE.to_string())
+    NativeBackend.enumerate_sources(CaptureSourceKind::Display).map(|sources|sources.into_iter().map(|source|{
+        let region=source.region.unwrap_or_default();
+        serde_json::json!({"kind":"monitor","id":source.id,"title":source.title,"x":region.x,"y":region.y,"width":source.width,"height":source.height,"scaleFactor":source.scale_factor,"primary":false,"thumbnail":null})
+    }).collect()).map_err(|error|error.to_string())
+}
+
+#[tauri::command]
+fn get_capture_capabilities() -> rust_core::platform::PlatformCapabilities {
+    NativeBackend.capabilities()
 }
 
 #[cfg(not(windows))]
@@ -514,33 +580,11 @@ fn discard_recording_sidecar(_kind: String) -> Result<(), String> {
     Err(CAPTURE_UNAVAILABLE.to_string())
 }
 
-#[cfg(not(windows))]
 #[tauri::command]
-fn pause_recording() -> Result<(), String> {
-    Err(CAPTURE_UNAVAILABLE.to_string())
-}
-
-#[cfg(not(windows))]
-#[tauri::command]
-fn resume_recording() -> Result<(), String> {
-    Err(CAPTURE_UNAVAILABLE.to_string())
-}
-
-#[cfg(not(windows))]
-#[tauri::command]
-async fn stop_recording() -> Result<db::Project, String> {
-    Err(CAPTURE_UNAVAILABLE.to_string())
-}
-
-#[cfg(not(windows))]
-#[tauri::command]
-fn cancel_recording() -> Result<(), String> {
-    Err(CAPTURE_UNAVAILABLE.to_string())
-}
-
-#[tauri::command]
-fn show_recording_overlay(app: tauri::AppHandle) -> Result<(), String> {
-    ensure_recording_overlay(app, true)
+async fn show_recording_overlay(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || ensure_recording_overlay(app, true))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 fn ensure_recording_overlay(app: tauri::AppHandle, visible: bool) -> Result<(), String> {
@@ -670,7 +714,13 @@ fn ensure_recording_overlay(app: tauri::AppHandle, visible: bool) -> Result<(), 
 }
 
 #[tauri::command]
-fn persist_recording_overlay_placement(app: tauri::AppHandle) -> Result<(), String> {
+async fn persist_recording_overlay_placement(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || save_recording_overlay_placement(app))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn save_recording_overlay_placement(app: tauri::AppHandle) -> Result<(), String> {
     let Some(window) = app.get_webview_window("recording-overlay") else {
         return Ok(());
     };
@@ -693,11 +743,17 @@ fn persist_recording_overlay_placement(app: tauri::AppHandle) -> Result<(), Stri
 }
 
 #[tauri::command]
-fn move_recording_overlay_by(
+async fn move_recording_overlay_by(
     app: tauri::AppHandle,
     delta_x: f64,
     delta_y: f64,
 ) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || move_overlay_window(app, delta_x, delta_y))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn move_overlay_window(app: tauri::AppHandle, delta_x: f64, delta_y: f64) -> Result<(), String> {
     let Some(window) = app.get_webview_window("recording-overlay") else {
         return Err("Recording controls window is not available".to_string());
     };
@@ -713,15 +769,165 @@ fn move_recording_overlay_by(
 }
 
 #[tauri::command]
-fn hide_recording_overlay(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("recording-overlay") {
-        window.hide().map_err(|e| e.to_string())?;
+async fn hide_recording_overlay(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(window) = app.get_webview_window("recording-overlay") {
+            window.hide().map_err(|e| e.to_string())?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CountdownOverlayBounds {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+fn ensure_countdown_overlay(app: &tauri::AppHandle) -> Result<(), String> {
+    let label = "countdown-overlay";
+    if app.get_webview_window(label).is_some() {
+        return Ok(());
+    }
+
+    let monitor = app
+        .primary_monitor()
+        .map_err(|error| error.to_string())?
+        .or_else(|| app.available_monitors().ok()?.into_iter().next())
+        .ok_or_else(|| "No monitor available for the recording countdown".to_string())?;
+    let scale = monitor.scale_factor().max(0.1);
+    let position = *monitor.position();
+    let size = *monitor.size();
+    let window = WebviewWindowBuilder::new(
+        app,
+        label,
+        WebviewUrl::App("index.html?windowType=countdown-overlay&value=0".into()),
+    )
+    .title("foOom Recording Countdown")
+    .inner_size(size.width as f64 / scale, size.height as f64 / scale)
+    .position(position.x as f64 / scale, position.y as f64 / scale)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .no_redirection_bitmap(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(false)
+    .shadow(false)
+    .focused(false)
+    .build()
+    .map_err(|error| error.to_string())?;
+    window.set_size(size).map_err(|error| error.to_string())?;
+    window
+        .set_position(position)
+        .map_err(|error| error.to_string())?;
+    window
+        .set_ignore_cursor_events(true)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn set_recording_countdown(
+    app: tauri::AppHandle,
+    value: u8,
+    bounds: Option<CountdownOverlayBounds>,
+) -> Result<(), String> {
+    if !(1..=3).contains(&value) {
+        return Err("Recording countdown must be between 1 and 3".to_string());
+    }
+
+    let label = "countdown-overlay";
+    let available_monitors = app.available_monitors().unwrap_or_default();
+    let (position, size) = if let Some(bounds) = bounds {
+        if bounds.width == 0 || bounds.height == 0 {
+            return Err("Countdown overlay bounds must be non-empty".to_string());
+        }
+        (
+            PhysicalPosition::new(bounds.x, bounds.y),
+            PhysicalSize::new(bounds.width, bounds.height),
+        )
+    } else {
+        let monitor = app
+            .primary_monitor()
+            .map_err(|error| error.to_string())?
+            .or_else(|| available_monitors.first().cloned())
+            .ok_or_else(|| "No monitor available for the recording countdown".to_string())?;
+        (*monitor.position(), *monitor.size())
+    };
+    if let Some(window) = app.get_webview_window(label) {
+        window.set_size(size).map_err(|error| error.to_string())?;
+        window
+            .set_position(position)
+            .map_err(|error| error.to_string())?;
+        window
+            .set_always_on_top(true)
+            .map_err(|error| error.to_string())?;
+        window
+            .set_ignore_cursor_events(true)
+            .map_err(|error| error.to_string())?;
+        if !window.is_visible().unwrap_or(false) {
+            allow_window_in_capture(&window)?;
+            window.show().map_err(|error| error.to_string())?;
+        }
+        app.emit_to(label, "recording-countdown", value)
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+
+    Err("Recording countdown overlay was not initialized".to_string())
+}
+
+#[tauri::command]
+async fn show_recording_countdown(
+    app: tauri::AppHandle,
+    value: u8,
+    bounds: Option<CountdownOverlayBounds>,
+) -> Result<(), String> {
+    // WebView/window operations must not block the IPC/UI thread on Windows.
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_countdown_overlay(&app)?;
+        set_recording_countdown(app, value, bounds)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn hide_recording_countdown(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || hide_countdown_window(app))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn hide_countdown_window(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("countdown-overlay") {
+        let _ = app.emit_to("countdown-overlay", "recording-countdown", 0_u8);
+        window.hide().map_err(|error| error.to_string())?;
     }
     Ok(())
 }
 
 #[tauri::command]
-fn set_hud_overlay_size(
+async fn set_hud_overlay_size(
+    app: tauri::AppHandle,
+    width: f64,
+    height: f64,
+    layout: Option<String>,
+    preserve_position: Option<bool>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        resize_recording_overlay(app, width, height, layout, preserve_position)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn resize_recording_overlay(
     app: tauri::AppHandle,
     width: f64,
     height: f64,
@@ -837,12 +1043,20 @@ fn ensure_source_selector(app: &tauri::AppHandle, visible: bool) -> Result<(), S
 }
 
 #[tauri::command]
-fn show_source_selector(app: tauri::AppHandle) -> Result<(), String> {
-    ensure_source_selector(&app, true)
+async fn show_source_selector(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || ensure_source_selector(&app, true))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-fn switch_to_main_window(app: tauri::AppHandle) -> Result<(), String> {
+async fn switch_to_main_window(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || activate_main_window(app))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn activate_main_window(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(main_window) = app.get_webview_window("main") {
         main_window.show().map_err(|e| e.to_string())?;
         main_window.set_focus().map_err(|e| e.to_string())?;
@@ -854,8 +1068,8 @@ fn switch_to_main_window(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn switch_to_overlay(app: tauri::AppHandle) -> Result<(), String> {
-    show_recording_overlay(app.clone())?;
+async fn switch_to_overlay(app: tauri::AppHandle) -> Result<(), String> {
+    show_recording_overlay(app.clone()).await?;
     if let Some(main_window) = app.get_webview_window("main") {
         let _ = main_window.hide();
     }
@@ -988,6 +1202,8 @@ fn pick_export_save_path(
     let lower = file_name.to_lowercase();
     if lower.ends_with(".gif") {
         dialog = dialog.add_filter("GIF", &["gif"]);
+    } else if lower.ends_with(".srt") {
+        dialog = dialog.add_filter("SubRip captions", &["srt"]);
     } else {
         dialog = dialog.add_filter("MP4 Video", &["mp4"]);
     }
@@ -1411,7 +1627,7 @@ fn extract_audio_wav(id: String) -> Result<String, String> {
             "-ac",
             "1",
             "-y",
-            &wav_path.to_string_lossy().to_string(),
+            wav_path.to_string_lossy().as_ref(),
         ])
         .status()
         .map_err(|e| format!("Failed to spawn FFmpeg to extract audio: {}", e))?;
@@ -1497,6 +1713,9 @@ pub fn run() {
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(80));
+                if let Err(error) = ensure_countdown_overlay(&handle) {
+                    eprintln!("Failed to initialize recording countdown overlay: {error}");
+                }
                 if let Err(error) = ensure_recording_overlay(handle.clone(), true) {
                     eprintln!("Failed to open recording controls: {error}");
                     if let Some(main_window) = handle.get_webview_window("main") {
@@ -1541,6 +1760,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_recording,
             list_capture_sources,
+            get_capture_capabilities,
             append_recording_sidecar_chunk,
             discard_recording_sidecar,
             pause_recording,
@@ -1551,6 +1771,8 @@ pub fn run() {
             persist_recording_overlay_placement,
             move_recording_overlay_by,
             hide_recording_overlay,
+            show_recording_countdown,
+            hide_recording_countdown,
             set_hud_overlay_size,
             show_source_selector,
             switch_to_main_window,
