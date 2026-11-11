@@ -273,65 +273,11 @@ mod native {
     }
 }
 
+#[cfg(any(not(windows), test))]
+mod ffmpeg_capture;
+
 #[cfg(not(windows))]
-pub struct NativeBackend;
+pub use ffmpeg_capture::FfmpegBackend as NativeBackend;
 
 #[cfg(windows)]
 pub use native::WindowsBackend as NativeBackend;
-
-#[cfg(not(windows))]
-impl CaptureBackend for NativeBackend {
-    fn capabilities(&self) -> PlatformCapabilities {
-        PlatformCapabilities {
-            platform: if cfg!(target_os = "macos") {
-                Platform::MacOs
-            } else {
-                Platform::Linux
-            },
-            source_kinds: Vec::new(),
-            can_pause: false,
-            can_capture_microphone: false,
-            can_capture_system_audio: false,
-            can_capture_camera: false,
-            cursor_modes: Vec::new(),
-            can_capture_keyboard_shortcuts: false,
-        }
-    }
-
-    fn enumerate_sources(
-        &self,
-        _kind: CaptureSourceKind,
-    ) -> Result<Vec<CaptureSourceDescriptor>, CaptureError> {
-        Err(unsupported())
-    }
-
-    fn start(&self, _request: CaptureRequest) -> Result<Box<dyn CaptureSession>, CaptureError> {
-        Err(unsupported())
-    }
-}
-
-#[cfg(not(windows))]
-fn unsupported() -> CaptureError {
-    CaptureError::new(
-        CaptureErrorCategory::Unsupported,
-        "Native screen capture is not implemented for this platform",
-        false,
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    #[cfg(not(windows))]
-    use super::*;
-
-    #[cfg(not(windows))]
-    #[test]
-    fn non_windows_backend_reports_capture_as_unsupported() {
-        let backend = NativeBackend;
-        assert!(backend.capabilities().source_kinds.is_empty());
-        let error = backend
-            .enumerate_sources(CaptureSourceKind::Display)
-            .unwrap_err();
-        assert_eq!(error.category, CaptureErrorCategory::Unsupported);
-    }
-}

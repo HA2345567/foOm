@@ -1,5 +1,6 @@
 pub mod db;
 pub mod platform;
+pub mod storage;
 
 // These modules use WinRT, Win32, and WASAPI APIs. Keeping them behind the
 // Windows target boundary lets the shared data and platform contracts compile
