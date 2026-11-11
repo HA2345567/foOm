@@ -1,6 +1,6 @@
-use serde::{Deserialize, Serialize};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -29,8 +29,8 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EnumDisplayMonitors,
-    GetDC, GetDIBits, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, ReleaseDC, SelectObject,
+    CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC,
+    GetDIBits, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, ReleaseDC, SelectObject,
     StretchBlt, BITMAPINFO, BI_RGB, DIB_RGB_COLORS, HDC, HGDIOBJ, HMONITOR, MONITORINFOEXW,
     MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, SRCCOPY,
 };
@@ -53,9 +53,8 @@ fn hide_subprocess_window(command: &mut Command) -> &mut Command {
 }
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetShellWindow, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, IsIconic, IsWindowVisible, SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_BLOCK,
-    WM_GETTEXT,
+    EnumWindows, GetForegroundWindow, GetShellWindow, GetWindowRect, IsIconic, IsWindowVisible,
+    SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETTEXT,
 };
 
 use crate::db;
@@ -225,7 +224,7 @@ fn get_recordings_dir() -> PathBuf {
     path
 }
 
-fn get_ffmpeg_path() -> String {
+pub(crate) fn get_ffmpeg_path() -> String {
     if let Ok(mut path) = std::env::current_exe() {
         path.pop(); // Remove exe name, now at target dir or bundle root
 
@@ -388,7 +387,10 @@ fn capture_source_thumbnail(source: &CaptureSource) -> Option<String> {
             bmp.extend_from_slice(&(PIXEL_BYTES as u32).to_le_bytes());
             bmp.extend_from_slice(&[0; 16]);
             bmp.extend_from_slice(&pixels);
-            Some(format!("data:image/bmp;base64,{}", BASE64_STANDARD.encode(bmp)))
+            Some(format!(
+                "data:image/bmp;base64,{}",
+                BASE64_STANDARD.encode(bmp)
+            ))
         })();
         let _ = DeleteDC(memory_dc);
         ReleaseDC(HWND::default(), screen_dc);
@@ -473,10 +475,8 @@ fn visible_window_rect(hwnd: HWND) -> Option<RECT> {
             std::mem::size_of::<RECT>() as u32,
         )
     };
-    if dwm_rect.is_err() {
-        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
-            return None;
-        }
+    if dwm_rect.is_err() && unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return None;
     }
 
     if rect_width(rect) >= 64 && rect_height(rect) >= 64 {
@@ -494,7 +494,9 @@ pub fn enumerate_capture_sources_with_thumbnails() -> Result<Vec<CaptureSource>,
     enumerate_capture_sources_internal(true)
 }
 
-fn enumerate_capture_sources_internal(include_thumbnails: bool) -> Result<Vec<CaptureSource>, String> {
+fn enumerate_capture_sources_internal(
+    include_thumbnails: bool,
+) -> Result<Vec<CaptureSource>, String> {
     let mut sources = Vec::<CaptureSource>::new();
 
     unsafe extern "system" fn monitor_cb(
@@ -664,7 +666,7 @@ fn parse_ffmpeg_duration_ms(output: &str) -> Option<i64> {
     }
 }
 
-fn probe_video_duration_ms(ffmpeg_bin: &str, video_path: &str) -> Option<i64> {
+pub(crate) fn probe_video_duration_ms(ffmpeg_bin: &str, video_path: &str) -> Option<i64> {
     let mut probe_command = Command::new(ffmpeg_bin);
     let output = hide_subprocess_window(&mut probe_command)
         .args(["-hide_banner", "-i", video_path])
@@ -744,6 +746,7 @@ pub fn start_capture(options: Option<CaptureOptions>) -> Result<String, String> 
     );
 
     let rec_dir = get_recordings_dir();
+    crate::storage::ensure_capture_space(&rec_dir)?;
     let video_path = rec_dir
         .join(format!("{}.mp4", project_id))
         .to_string_lossy()
@@ -845,7 +848,7 @@ pub fn start_capture(options: Option<CaptureOptions>) -> Result<String, String> 
             .Size()
             .map_err(|e| format!("Failed to read window capture item size: {e:?}"))?;
         let rect = visible_window_rect(hwnd)
-            .or_else(|| foreground_window_rect())
+            .or_else(foreground_window_rect)
             .unwrap_or(RECT {
                 left: 0,
                 top: 0,
@@ -967,17 +970,21 @@ pub fn start_capture(options: Option<CaptureOptions>) -> Result<String, String> 
     .map_err(|e| format!("Failed to create capture frame pool: {e:?}"))?;
 
     // Create Staging Texture
-    let mut desc = D3D11_TEXTURE2D_DESC::default();
-    desc.Width = item_width as u32;
-    desc.Height = item_height as u32;
-    desc.MipLevels = 1;
-    desc.ArraySize = 1;
-    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    desc.SampleDesc.Count = 1;
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.BindFlags = 0;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-    desc.MiscFlags = 0;
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: item_width as u32,
+        Height: item_height as u32,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        MiscFlags: 0,
+    };
 
     let mut staging_texture = None;
     unsafe {
@@ -1022,15 +1029,22 @@ pub fn start_capture(options: Option<CaptureOptions>) -> Result<String, String> 
             "60",
             "-video_track_timescale",
             "60000",
+            "-g",
+            "60",
         ]
         .into_iter()
         .map(String::from),
     );
 
     ffmpeg_args.extend(
-        ["-movflags", "+faststart", "-y", &video_path]
-            .into_iter()
-            .map(String::from),
+        [
+            "-movflags",
+            "+frag_keyframe+empty_moov+default_base_moof",
+            "-y",
+            &video_path,
+        ]
+        .into_iter()
+        .map(String::from),
     );
 
     let mut ffmpeg_command = Command::new(&ffmpeg_bin);
@@ -1284,6 +1298,41 @@ pub fn start_capture(options: Option<CaptureOptions>) -> Result<String, String> 
     } else {
         None
     };
+    // Commit a recovery journal before producing the first frame. Fragmented
+    // MP4 retains completed one-second GOPs if the process exits abruptly.
+    let journal = serde_json::json!({
+        "documentVersion": 1,
+        "id": project_id,
+        "name": name,
+        "createdAt": chrono::Local::now().to_rfc3339(),
+        "width": width,
+        "height": height,
+        "captureX": metadata_capture_x,
+        "captureY": metadata_capture_y,
+        "duration": 0,
+        "events": [],
+        "pauses": [],
+        "source": metadata_source,
+        "cursorEnabled": cursor_enabled,
+        "media": { "rawVideoPath": video_path, "metadataPath": metadata_path },
+        "editor": {},
+        "recovery": { "interrupted": true, "telemetryIncomplete": true }
+    });
+    let journal_result = (|| -> Result<(), String> {
+        let mut file = fs::File::create(&metadata_path).map_err(|error| error.to_string())?;
+        serde_json::to_writer_pretty(&mut file, &journal).map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())
+    })();
+    if let Err(error) = journal_result {
+        publisher_running.store(false, std::sync::atomic::Ordering::SeqCst);
+        let (_, frame_cv) = &*latest_frame;
+        frame_cv.notify_all();
+        let _ = publisher_thread.join();
+        let _ = ffmpeg_process.kill();
+        let _ = ffmpeg_process.wait();
+        return Err(format!("Cannot save recording recovery journal: {error}"));
+    }
+
     // Editable cursor mode hides the OS cursor in the video and stores cursor
     // telemetry for the editor. System cursor mode bakes the OS cursor into the
     // capture stream.
