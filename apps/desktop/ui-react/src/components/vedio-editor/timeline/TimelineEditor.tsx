@@ -1,6 +1,7 @@
 import type { Range, Span } from "dnd-timeline";
 import { useTimelineContext } from "dnd-timeline";
 import {
+	AudioWaveform,
 	Captions,
 	Clapperboard,
 	Check,
@@ -69,6 +70,8 @@ interface TimelineEditorProps {
 	onTrimDelete?: (id: string) => void;
 	selectedTrimId?: string | null;
 	onSelectTrim?: (id: string | null) => void;
+	onRemoveSilence?: () => void;
+	isRemovingSilence?: boolean;
 	annotationRegions?: AnnotationRegion[];
 	onAnnotationAdded?: (span: Span) => void;
 	onAnnotationSpanChange?: (id: string, span: Span) => void;
@@ -503,7 +506,7 @@ function TimelineAxis({
 
 	return (
 		<div
-			className="h-9 bg-[#0c0d10] border-b border-white/[0.07] relative overflow-hidden select-none"
+			className="h-9 bg-[var(--surface-panel)] border-b border-white/[0.07] relative overflow-hidden select-none"
 			style={{
 				[sideProperty === "right" ? "marginRight" : "marginLeft"]: `${sidebarWidth}px`,
 			}}
@@ -755,7 +758,7 @@ function Timeline({
 		<div
 			ref={setRefs}
 			style={{ ...style, touchAction: "none" }}
-			className="select-none bg-[#0b0c0f] min-h-[190px] relative cursor-pointer group"
+			className="select-none bg-[var(--surface-base)] min-h-[190px] relative cursor-pointer group"
 			onClick={handleTimelineClick}
 			onPointerDown={handleTimelinePointerDown}
 			onPointerMove={handleTimelinePointerMove}
@@ -778,7 +781,7 @@ function Timeline({
 			<div className="relative h-12 overflow-hidden border-b border-white/10" style={{ marginLeft: sidebarWidth }}>
 				<div
 					data-testid="source-video-clip"
-					className="absolute inset-y-1 flex items-center justify-center gap-2 rounded-lg border border-white/20 bg-[#30343c] text-xs font-medium text-white"
+					className="absolute inset-y-1 flex items-center justify-center gap-2 rounded-lg border border-white/20 bg-[var(--surface-hover)] text-xs font-medium text-white"
 					style={{ left: `${-range.start / Math.max(1, range.end - range.start) * 100}%`, width: `${videoDurationMs / Math.max(1, range.end - range.start) * 100}%` }}
 				>
 					<Clapperboard size={14} /> Source video <span className="text-white/60">{(videoDurationMs / 1000).toFixed(1)}s</span>
@@ -913,6 +916,8 @@ export default function TimelineEditor({
 	onTrimDelete,
 	selectedTrimId,
 	onSelectTrim,
+	onRemoveSilence,
+	isRemovingSilence = false,
 	annotationRegions = [],
 	onAnnotationAdded,
 	onAnnotationSpanChange,
@@ -1531,6 +1536,21 @@ export default function TimelineEditor({
 					>
 						<Scissors className="w-4 h-4" />
 					</Button>
+					{onRemoveSilence && (
+						<Button
+							onClick={onRemoveSilence}
+							disabled={isRemovingSilence}
+							variant="ghost"
+							size="icon"
+							className={cn(
+								"h-7 w-7 rounded-lg text-slate-400 hover:text-emerald-400 hover:bg-emerald-400/10 transition-all",
+								isRemovingSilence && "animate-pulse text-emerald-400",
+							)}
+							title={t("buttons.removeSilence")}
+						>
+							<AudioWaveform className="w-4 h-4" />
+						</Button>
+					)}
 					<Button
 						onClick={handleAddAnnotation}
 						variant="ghost"

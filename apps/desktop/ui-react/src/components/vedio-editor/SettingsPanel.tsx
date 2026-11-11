@@ -1,4 +1,5 @@
 import type { Soundtrack } from "@/lib/soundtrack";
+import { MP4_EXPORT_PRESETS } from "@/lib/exporter/mp4ExportSettings";
 import type { PaddingEdges } from "@/lib/canvasPadding";
 import { MAC_ARROW_OPTIONS } from "@/lib/cursor/macCursors";
 import * as SliderPrimitive from "@radix-ui/react-slider";
@@ -14,6 +15,7 @@ import {
   Layers,
   MousePointer2,
   Scan,
+  Scissors,
   Share2,
   Sparkles,
   Trash2,
@@ -25,25 +27,16 @@ import {
   WandSparkles,
   Waves,
   X,
+  Zap,
   ZoomIn,
 } from "lucide-react";
 import { type ComponentType, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useScopedT } from "@/contexts/I18nContext";
-import { WEBCAM_LAYOUT_PRESETS } from "@/lib/compositeLayout";
 import type { ExportFormat, ExportQuality, GifFrameRate, GifSizePreset } from "@/lib/exporter";
 import {
   calculateEffectiveSourceDimensions,
@@ -55,13 +48,13 @@ import { cn } from "@/lib/utils";
 import { resolveImageWallpaperUrl, WALLPAPER_PATHS, BG_GRADIENT_PATHS } from "@/lib/wallpaper";
 import {
   type AspectRatio,
-  isPortraitAspectRatio,
   getAspectRatioValue,
   getNativeAspectRatioValue,
 } from "@/utils/aspectRatioUtils";
 import { getTestId } from "@/utils/getTestId";
 import ColorPicker from "../ui/color-picker";
 import { AnnotationSettingsPanel } from "./AnnotationSettingsPanel";
+import { CameraLayoutPicker } from "./CameraLayoutPicker";
 import { BlurSettingsPanel } from "./BlurSettingsPanel";
 import { BACKGROUND_IMAGE_ACCEPT, isSupportedBackgroundImageType } from "./backgroundImageUpload";
 import { PaddingControl } from "./PaddingControl";
@@ -69,6 +62,7 @@ import { CropControl } from "./CropControl";
 import { parseCustomPlaybackSpeedInput } from "./customPlaybackSpeed";
 import {
   DEFAULT_CURSOR_SETTINGS,
+  DEFAULT_EDITOR_APPEARANCE_SETTINGS,
   DEFAULT_EDITOR_LAYOUT_SETTINGS,
   DEFAULT_EXPORT_SETTINGS,
   DEFAULT_GIF_SETTINGS,
@@ -245,6 +239,8 @@ const GRADIENTS = [
 ];
 
 interface SettingsPanelProps {
+  onPanelModeChange?: (mode: SettingsPanelMode) => void;
+  layoutControlsInPreview?: boolean;
   selected: string;
   onWallpaperChange: (path: string) => void;
   selectedZoomDepth?: ZoomDepth | null;
@@ -367,7 +363,10 @@ interface SettingsPanelProps {
   onSoundtrackChange?: (track: Soundtrack | null) => void;
   onGenerateCaptions?: () => void;
   isGeneratingCaptions?: boolean;
+  onRemoveSilence?: (options?: { action?: "trim" | "speed"; thresholdDb?: number; minSilenceSec?: number }) => void;
+  isRemovingSilence?: boolean;
   onAddCaption?: () => void;
+  onExportCaptions?: () => void;
   onAddBlur?: () => void;
   onSelectZoom?: (id: string | null) => void;
   onSelectTrim?: (id: string | null) => void;
@@ -387,7 +386,7 @@ const ZOOM_DEPTH_OPTIONS: Array<{ depth: ZoomDepth; label: string }> = [
   { depth: 6, label: "5×" },
 ];
 
-type SettingsPanelMode =
+export type SettingsPanelMode =
   | "background"
   | "timeline"
   | "zoom"
@@ -397,19 +396,6 @@ type SettingsPanelMode =
   | "captions"
   | "audio"
   | "export";
-
-const MP4_EXPORT_SHORT_SIDES = {
-  low: 480,
-  medium: 720,
-  good: 1080,
-  ultra: 2160,
-} as const;
-
-const MP4_EXPORT_QUALITY_LABELS: Record<ExportQuality, string> = {
-  medium: "720p",
-  good: "1080p",
-  source: "Source",
-};
 
 const WEBCAM_POSITION_PRESETS: Array<{
   label: string;
@@ -444,6 +430,8 @@ function formatSourceDimensions(videoElement?: HTMLVideoElement | null, cropRegi
 }
 
 export function SettingsPanel({
+  onPanelModeChange,
+  layoutControlsInPreview = false,
   selected,
   onWallpaperChange,
   selectedZoomDepth,
@@ -474,7 +462,7 @@ export function SettingsPanel({
   motionBlurAmount = 0,
   onMotionBlurChange,
   onMotionBlurCommit,
-  borderRadius = 0,
+  borderRadius = DEFAULT_EDITOR_APPEARANCE_SETTINGS.borderRadius,
   onBorderRadiusChange,
   onBorderRadiusCommit,
   padding = DEFAULT_EDITOR_LAYOUT_SETTINGS.padding,
@@ -557,7 +545,8 @@ export function SettingsPanel({
   hasCursorData = false,
   showCursorSettings = true,
   onAddZoom,
-  soundtrack, onSoundtrackChange, onGenerateCaptions, isGeneratingCaptions,
+  soundtrack, onSoundtrackChange, onGenerateCaptions, isGeneratingCaptions, onExportCaptions,
+  onRemoveSilence, isRemovingSilence = false,
   onAddCaption,
   onAddBlur,
   onSelectZoom,
@@ -567,7 +556,8 @@ export function SettingsPanel({
   onSelectBlur,
 }: SettingsPanelProps) {
   const t = useScopedT("settings");
-  const [activePanelMode, setActivePanelMode] = useState<SettingsPanelMode>("background");
+  const [activePanelMode, setActivePanelMode] = useState<SettingsPanelMode>(hasWebcam ? "layout" : "background");
+  useEffect(() => { onPanelModeChange?.(activePanelMode); }, [activePanelMode, onPanelModeChange]);
   const [previewMuted, setPreviewMuted] = useState(() => videoElement?.muted ?? false);
   const [previewVolume, setPreviewVolume] = useState(() =>
     Math.round((videoElement?.volume ?? 1) * 100),
@@ -603,7 +593,6 @@ export function SettingsPanel({
   const [gradient, setGradient] = useState<string>(GRADIENTS[0]);
   const [cropAspectLocked, setCropAspectLocked] = useState(false);
   const [cropAspectRatio, setCropAspectRatio] = useState("");
-  const isPortraitCanvas = isPortraitAspectRatio(aspectRatio);
 
   // Automatically switch active panel mode to "zoom" when a zoom is selected
   useEffect(() => {
@@ -782,7 +771,7 @@ export function SettingsPanel({
     { id: "background", label: "Canvas", icon: ImagePlus },
     { id: "timeline", label: "Timeline Tools", icon: WandSparkles },
     { id: "cursor", label: "Cursor", icon: MousePointer2, disabled: !hasCursorPanel },
-    { id: "layout", label: "Webcam", icon: Webcam, disabled: !hasWebcam },
+    { id: "layout", label: "Layout", icon: Webcam, disabled: !hasWebcam },
     { id: "captions", label: "Captions", icon: Captions },
     { id: "audio", label: "Audio", icon: AudioLines, disabled: !videoElement },
     { id: "export", label: "Export", icon: Download, disabled: !videoElement },
@@ -869,7 +858,7 @@ export function SettingsPanel({
     onAnnotationDelete
   ) {
     return (
-      <div className="editor-inspector-shell flex min-w-0 flex-col h-full overflow-hidden">
+      <div className="editor-inspector-shell flex min-w-0 flex-col h-full overflow-hidden" data-panel-mode={activePanelMode}>
         <div className="min-h-0 flex-1 overflow-hidden">
           <AnnotationSettingsPanel
             annotation={selectedAnnotation}
@@ -894,7 +883,7 @@ export function SettingsPanel({
 
   if (selectedBlur && onBlurDataChange && onBlurDelete) {
     return (
-      <div className="editor-inspector-shell flex min-w-0 flex-col h-full overflow-hidden">
+      <div className="editor-inspector-shell flex min-w-0 flex-col h-full overflow-hidden" data-panel-mode={activePanelMode}>
         <div className="min-h-0 flex-1 overflow-hidden">
           <BlurSettingsPanel
             blurRegion={selectedBlur}
@@ -909,7 +898,7 @@ export function SettingsPanel({
   }
 
   return (
-    <div className="editor-inspector-shell flex min-w-0 flex-col h-full overflow-hidden">
+    <div className="editor-inspector-shell flex min-w-0 flex-col h-full overflow-hidden" data-panel-mode={activePanelMode}>
       <div className="studio-inspector-layout flex min-h-0 flex-1">
         <div
           className="settings-mode-rail studio-inspector-tabs flex shrink-0 items-center gap-1"
@@ -1338,37 +1327,13 @@ export function SettingsPanel({
                     <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
                       {t("layout.preset")}
                     </div>
-                    <Select
+                    <CameraLayoutPicker
                       value={webcamLayoutPreset}
-                      onValueChange={(value: WebcamLayoutPreset) =>
-                        onWebcamLayoutPresetChange?.(value)
-                      }
-                    >
-                      <SelectTrigger className="h-8 bg-black/20 border-white/10 text-xs cursor-pointer">
-                        <SelectValue placeholder={t("layout.selectPreset")} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {WEBCAM_LAYOUT_PRESETS.filter((preset) => {
-                          if (preset.value === "vertical-stack") return isPortraitCanvas;
-                          if (preset.value === "dual-frame") return !isPortraitCanvas;
-                          return true;
-                        }).map((preset) => (
-                          <SelectItem key={preset.value} value={preset.value} className="text-xs">
-                            {preset.value === "picture-in-picture"
-                              ? t("layout.pictureInPicture")
-                              : preset.value === "vertical-stack"
-                                ? t("layout.verticalStack")
-                                : preset.value === "no-webcam"
-                                  ? t("layout.noWebcam")
-                                  : preset.value === "dual-frame"
-                                    ? t("layout.dualFrame")
-                                    : preset.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                      onChange={(preset) => onWebcamLayoutPresetChange?.(preset)}
+                    />
                   </div>
 
+                  {!layoutControlsInPreview && <>
                   {webcamLayoutPreset === "picture-in-picture" && (
                     <div className="foom-inspector-card">
                       <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
@@ -1565,6 +1530,7 @@ export function SettingsPanel({
                       </div>
                     </div>
                   )}
+                  </>}
                 </div>
               )}
 
@@ -1817,6 +1783,7 @@ export function SettingsPanel({
                 <div className="space-y-3">
                   <div className="foom-inspector-card space-y-3">
                     <h3 className="text-xs font-semibold text-white">Captions</h3>
+                    <Button size="sm" variant="outline" onClick={onExportCaptions} disabled={!videoElement || !annotationRegions.some(region => region.type === "text")}>Export SRT</Button>
                     <p className="text-[11px] text-slate-400">Add a caption at the playhead or generate captions from the recording.</p>
                     <div className="grid grid-cols-2 gap-2">
                       <Button size="sm" onClick={onAddCaption} disabled={!videoElement}>Add caption</Button>
@@ -1876,15 +1843,14 @@ export function SettingsPanel({
                     <div className="flex items-center justify-between gap-3">
                       <div>
                         <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 block">
-                          Background Sound Removal
+                          Voice cleanup
                         </span>
                         <p className="mt-1 text-[11px] text-slate-500">
-                          Background sound removal is not available in the current export engine.
+                          Reduce low rumble and high hiss in preview and export. Your original audio is retained.
                         </p>
                       </div>
                       <Switch
-                        checked={false}
-                        disabled
+                        checked={noiseReductionEnabled}
                         onCheckedChange={onNoiseReductionEnabledChange}
                         className="data-[state=checked]:bg-[#D4D4D8]"
                       />
@@ -1892,7 +1858,7 @@ export function SettingsPanel({
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-[10px] font-medium text-slate-300">
                         <span>Cleanup Amount</span>
-                        <span className="font-mono text-slate-500">Unavailable</span>
+                        <span className="font-mono text-slate-500">{Math.round(noiseReductionAmount * 100)}%</span>
                       </div>
                       <Slider
                         value={[noiseReductionAmount]}
@@ -1900,9 +1866,41 @@ export function SettingsPanel({
                         min={0}
                         max={1}
                         step={0.01}
-                        disabled
+                        disabled={!noiseReductionEnabled}
                         className="w-full [&_[role=slider]]:bg-[#D4D4D8] [&_[role=slider]]:border-[#D4D4D8] [&_[role=slider]]:h-3 [&_[role=slider]]:w-3"
                       />
+                    </div>
+                  </div>
+                  <div className="foom-inspector-card space-y-3.5">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 block">
+                          Silence & Pause Removal
+                        </span>
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          Automatically detect silent intervals in speech to tighten your edit.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <Button
+                        type="button"
+                        onClick={() => onRemoveSilence?.({ action: "trim" })}
+                        disabled={isRemovingSilence}
+                        className="w-full flex items-center justify-center gap-1.5 h-8 text-xs font-medium rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25 transition-all"
+                      >
+                        <Scissors className="h-3.5 w-3.5" />
+                        <span>Cut Silences</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        onClick={() => onRemoveSilence?.({ action: "speed" })}
+                        disabled={isRemovingSilence}
+                        className="w-full flex items-center justify-center gap-1.5 h-8 text-xs font-medium rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 transition-all"
+                      >
+                        <Zap className="h-3.5 w-3.5" />
+                        <span>Speed 3x</span>
+                      </Button>
                     </div>
                   </div>
                   <div className="foom-inspector-card space-y-3.5">
@@ -2005,8 +2003,8 @@ export function SettingsPanel({
                           Resolution
                         </div>
                         <div className="grid grid-cols-2 gap-2">
-                          {(["low", "medium", "good", "ultra", "source"] as ExportQuality[]).map(
-                            (quality) => {
+                          {MP4_EXPORT_PRESETS.map(
+                            ({ value: quality, label }) => {
                               const dimensions = getMp4ExportDimensions(quality);
                               const isSelected = exportQuality === quality;
                               return (
@@ -2022,7 +2020,7 @@ export function SettingsPanel({
                                   )}
                                 >
                                   <span className="text-[10px] font-semibold uppercase tracking-wider">
-                                    {MP4_EXPORT_QUALITY_LABELS[quality]}
+                                    {label}
                                   </span>
                                   <span className="text-[8px] opacity-75 font-mono mt-0.5">
                                     {dimensions.width} x {dimensions.height}
@@ -2289,7 +2287,7 @@ export function SettingsPanel({
             className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 animate-in fade-in duration-200"
             onClick={() => setShowCropDropdown(false)}
           />
-          <div className="fixed top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 z-[60] bg-[#09090b] rounded-2xl shadow-2xl border border-white/10 p-8 w-[90vw] max-w-5xl max-h-[90vh] overflow-auto animate-in zoom-in-95 duration-200">
+          <div className="fixed top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 z-[60] bg-[#09090b] rounded-xl shadow-2xl border border-white/10 p-8 w-[90vw] max-w-5xl max-h-[90vh] overflow-auto animate-in zoom-in-95 duration-200">
             <div className="flex items-center justify-between mb-6">
               <div>
                 <span className="text-xl font-bold text-slate-200">{t("crop.cropVideo")}</span>

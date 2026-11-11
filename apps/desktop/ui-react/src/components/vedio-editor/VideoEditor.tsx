@@ -50,6 +50,11 @@ import {
   transcribeMono16kToSegments,
   trimLeadingSilenceMono16k,
 } from "@/lib/captioning";
+import {
+  detectSilenceSegments,
+  createTrimRegionsFromSilence,
+  createSpeedRegionsFromSilence,
+} from "@/lib/silenceRemoval";
 import { hasNativeCursorRecordingData } from "@/lib/cursor/nativeCursor";
 import {
   calculateEffectiveSourceDimensions,
@@ -439,6 +444,7 @@ export default function VideoEditor() {
   useEffect(() => () => captionAbortRef.current?.abort(), []);
   const isExportStartingRef = useRef(false);
   const [isAutoCaptioning, setIsAutoCaptioning] = useState(false);
+  const [isRemovingSilence, setIsRemovingSilence] = useState(false);
   const [showAutoCaptionsDialog, setShowAutoCaptionsDialog] = useState(false);
   const [captionWordsMin, setCaptionWordsMin] = useState(2);
   const [captionWordsMax, setCaptionWordsMax] = useState(7);
@@ -2619,6 +2625,100 @@ export default function VideoEditor() {
     [videoPath, trimRegions, pushState, t],
   );
 
+  const handleRemoveSilence = useCallback(
+    async (options: { action?: "trim" | "speed"; thresholdDb?: number; minSilenceSec?: number } = {}) => {
+      if (!videoPath) {
+        toast.error(t("errors.noVideoLoaded"));
+        return;
+      }
+      if (isRemovingSilence) return;
+
+      const action = options.action ?? "trim";
+      const thresholdDb = options.thresholdDb ?? -38;
+      const minSilenceDurationSec = options.minSilenceSec ?? 0.6;
+
+      setIsRemovingSilence(true);
+      const toastId = "silence-detection";
+      toast.loading(t("silenceRemoval.analyzing"), { id: toastId });
+
+      try {
+        const { samples, durationSec } = await extractMono16kFromVideoUrl(videoPath);
+        if (!Number.isFinite(durationSec) || durationSec <= 0 || samples.length < 800) {
+          toast.dismiss(toastId);
+          toast.error(t("silenceRemoval.noAudio"));
+          return;
+        }
+
+        const detected = detectSilenceSegments(samples, 16000, {
+          thresholdDb,
+          minSilenceDurationSec,
+          paddingSec: 0.12,
+          totalDurationSec: durationSec,
+        });
+
+        if (detected.length === 0) {
+          toast.dismiss(toastId);
+          toast.info(t("silenceRemoval.noneFound", { duration: String(minSilenceDurationSec) }));
+          return;
+        }
+
+        if (action === "speed") {
+          const { newSpeeds, nextIdCounter } = createSpeedRegionsFromSilence(
+            detected,
+            3,
+            speedRegions,
+            nextSpeedIdRef.current,
+          );
+          if (newSpeeds.length === 0) {
+            toast.dismiss(toastId);
+            toast.info("All detected pauses already have speed regions.");
+            return;
+          }
+          nextSpeedIdRef.current = nextIdCounter;
+          pushState((prev) => ({
+            speedRegions: [...prev.speedRegions, ...newSpeeds],
+          }));
+          toast.dismiss(toastId);
+          toast.success(
+            t("silenceRemoval.speedSuccess", { count: String(newSpeeds.length), speed: "3" }),
+          );
+        } else {
+          const { newTrims, nextIdCounter } = createTrimRegionsFromSilence(
+            detected,
+            trimRegions,
+            nextTrimIdRef.current,
+          );
+          if (newTrims.length === 0) {
+            toast.dismiss(toastId);
+            toast.info("All detected pauses already have trim regions.");
+            return;
+          }
+          nextTrimIdRef.current = nextIdCounter;
+          pushState((prev) => ({
+            trimRegions: [...prev.trimRegions, ...newTrims],
+          }));
+          const totalSavedSec = (
+            newTrims.reduce((sum, r) => sum + (r.endMs - r.startMs), 0) / 1000
+          ).toFixed(1);
+          toast.dismiss(toastId);
+          toast.success(
+            t("silenceRemoval.cutSuccess", {
+              count: String(newTrims.length),
+              seconds: totalSavedSec,
+            }),
+          );
+        }
+      } catch (error) {
+        console.error("Silence removal failed:", error);
+        toast.dismiss(toastId);
+        toast.error(t("silenceRemoval.failed"));
+      } finally {
+        setIsRemovingSilence(false);
+      }
+    },
+    [videoPath, isRemovingSilence, speedRegions, trimRegions, pushState, t],
+  );
+
   const handleSaveDiagnostic = useCallback(async () => {
     const result = await window.electronAPI.saveDiagnostic({
       error: exportError ?? "Manual diagnostic export",
@@ -3197,6 +3297,8 @@ export default function VideoEditor() {
                       onSoundtrackChange={setSoundtrack}
                       onGenerateCaptions={() => setShowAutoCaptionsDialog(true)}
                       isGeneratingCaptions={isAutoCaptioning}
+                      onRemoveSilence={handleRemoveSilence}
+                      isRemovingSilence={isRemovingSilence}
                       onAddCaption={handleAddCaption}
                       onExportCaptions={async () => {
                         try {
@@ -3391,6 +3493,8 @@ export default function VideoEditor() {
                   onTrimDelete={handleTrimDelete}
                   selectedTrimId={selectedTrimId}
                   onSelectTrim={handleSelectTrim}
+                  onRemoveSilence={() => void handleRemoveSilence({ action: "trim" })}
+                  isRemovingSilence={isRemovingSilence}
                   speedRegions={speedRegions}
                   onSpeedAdded={handleSpeedAdded}
                   onSpeedSpanChange={handleSpeedSpanChange}
