@@ -87,12 +87,13 @@ pub fn init_db() {
             )",
             [],
         );
+        recover_recording_documents(&conn, &get_recordings_dir());
         migrate_project_documents(&conn);
         cleanup_orphaned_recording_files(&conn);
     }
 }
 
-fn get_recordings_dir() -> PathBuf {
+pub(crate) fn get_recordings_dir() -> PathBuf {
     let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
     let home = std::env::var_os("HOME")
         .or_else(|| user_profile.clone().map(|path| path.into_os_string()))
@@ -139,7 +140,7 @@ fn cleanup_orphaned_recording_files(conn: &Connection) {
 }
 
 fn cleanup_recording_directory(conn: &Connection, rec_dir: &std::path::Path) {
-    let entries = match fs::read_dir(&rec_dir) {
+    let entries = match fs::read_dir(rec_dir) {
         Ok(entries) => entries,
         Err(_) => return,
     };
@@ -169,13 +170,107 @@ fn cleanup_recording_directory(conn: &Connection, rec_dir: &std::path::Path) {
             continue;
         };
 
-        let is_managed_temp = name.ends_with("_temp.mp4")
-            || name.ends_with("_audio.wav")
-            || name.starts_with("foom_filter_");
+        let is_managed_temp = name.starts_with("foom_filter_");
         // A recording without a database row may still be recoverable after a
-        // crash or failed insert. Keep original media and documents on disk.
+        // crash or failed insert. Audio and staged MP4 files may be the only
+        // usable assets after an interrupted mux, so keep those as well.
         if is_managed_temp {
             let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Re-register documents written before a crash interrupted the database insert.
+/// Original files are retained and existing database entries are never replaced.
+fn recover_recording_documents(conn: &Connection, rec_dir: &std::path::Path) {
+    let Ok(entries) = fs::read_dir(rec_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        if !id.starts_with("proj_") {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(mut document) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if document.get("id").and_then(Value::as_str) != Some(id) {
+            continue;
+        }
+        if conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        // Discover only the managed sibling media, never follow paths from an
+        // untrusted imported document during startup recovery.
+        let video = rec_dir.join(format!("{id}.mp4"));
+        if !video
+            .metadata()
+            .map(|metadata| metadata.is_file() && metadata.len() > 0)
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let width = document.get("width").and_then(Value::as_i64).unwrap_or(0);
+        let height = document.get("height").and_then(Value::as_i64).unwrap_or(0);
+        if width <= 0 || height <= 0 || width > i32::MAX as i64 || height > i32::MAX as i64 {
+            continue;
+        }
+        let name = document
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("Recovered recording")
+            .to_owned();
+        let duration = document
+            .get("duration")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            .max(0);
+        #[cfg(windows)]
+        let duration = if duration == 0 {
+            crate::capture::probe_video_duration_ms(
+                &crate::capture::get_ffmpeg_path(),
+                video.to_string_lossy().as_ref(),
+            )
+            .unwrap_or(0)
+        } else {
+            duration
+        };
+        if duration > 0
+            && document
+                .get("duration")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                == 0
+        {
+            document["duration"] = json!(duration);
+            if let Ok(recovered) = serde_json::to_string_pretty(&document) {
+                if write_project_document(&path, &recovered).is_err() {
+                    continue;
+                }
+            }
+        }
+        let result = conn.execute(
+            "INSERT OR IGNORE INTO projects (id, name, raw_video_path, metadata_path, duration, width, height) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            (id, name, video.to_string_lossy().as_ref(), path.to_string_lossy().as_ref(), duration, width, height),
+        );
+        if let Err(error) = result {
+            eprintln!("Could not register recovered recording {id}: {error}");
         }
     }
 }
@@ -305,16 +400,60 @@ mod tests {
             "proj_crashed.json",
             "proj_crashed_mic.webm",
             "proj_crashed_webcam.webm",
+            "proj_crashed_temp.mp4",
+            "proj_crashed_audio.wav",
         ];
         for name in files {
             fs::write(dir.join(name), b"recoverable").unwrap();
         }
-        let temp = dir.join("proj_crashed_temp.mp4");
+        let temp = dir.join("foom_filter_crashed.txt");
         fs::write(&temp, b"temporary").unwrap();
         cleanup_recording_directory(&conn, &dir);
         assert!(!temp.exists());
         for name in files {
             assert!(dir.join(name).exists(), "removed recoverable {name}");
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn restart_registers_orphan_documents_once_and_preserves_existing_edits() {
+        let dir = std::env::temp_dir().join(format!("foom-orphan-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, raw_video_path TEXT, metadata_path TEXT, duration INTEGER, width INTEGER, height INTEGER)", []).unwrap();
+        let document = json!({ "id": "proj_orphan", "name": "Recovered", "width": 1920, "height": 1080, "duration": 1200 });
+        fs::write(dir.join("proj_orphan.json"), document.to_string()).unwrap();
+        fs::write(dir.join("proj_orphan.mp4"), b"partial-media").unwrap();
+        fs::write(dir.join("proj_bad.json"), b"invalid json").unwrap();
+        fs::write(
+            dir.join("proj_missing.json"),
+            json!({"id":"proj_missing", "width":100,"height":100}).to_string(),
+        )
+        .unwrap();
+        recover_recording_documents(&conn, &dir);
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM projects", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        conn.execute("UPDATE projects SET name = 'Edited name'", [])
+            .unwrap();
+        recover_recording_documents(&conn, &dir);
+        assert_eq!(
+            conn.query_row("SELECT name FROM projects", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "Edited name"
+        );
+        for name in [
+            "proj_orphan.json",
+            "proj_orphan.mp4",
+            "proj_bad.json",
+            "proj_missing.json",
+        ] {
             fs::remove_file(dir.join(name)).unwrap();
         }
         fs::remove_dir(dir).unwrap();
@@ -462,10 +601,8 @@ fn list_projects_with_connection(conn: &Connection) -> Result<Vec<Project>> {
     })?;
 
     let mut projects = Vec::new();
-    for p in project_iter {
-        if let Ok(project) = p {
-            projects.push(project);
-        }
+    for project in project_iter.flatten() {
+        projects.push(project);
     }
     Ok(projects)
 }
