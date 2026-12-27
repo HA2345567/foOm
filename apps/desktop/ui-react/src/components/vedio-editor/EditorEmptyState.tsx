@@ -1,4 +1,4 @@
-import { AlertCircle, Film, FolderOpen, Upload, X } from "lucide-react";
+import { AlertCircle, Film, FolderOpen, Upload, X } from "@/components/icons/MacIcons";
 import { useCallback, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useScopedT } from "@/contexts/I18nContext";
@@ -68,40 +68,43 @@ export function EditorEmptyState({ onVideoImported, onProjectOpened }: EditorEmp
 			const files = Array.from(e.dataTransfer.files);
 			if (files.length === 0) return;
 
-			const projectFile = files.find((f) => f.name.endsWith(".openscreen"));
-			if (!projectFile) {
-				setDropError("unsupported-format");
-				return;
+			// Handle dropped project files (.foom, .json, .openscreen)
+			const projectFile = files.find(
+				(f) =>
+					f.name.endsWith(".foom") ||
+					f.name.endsWith(".json") ||
+					f.name.endsWith(".openscreen"),
+			);
+			if (projectFile) {
+				try {
+					const text = await projectFile.text();
+					const project = JSON.parse(text);
+					onProjectOpened(project, projectFile.name);
+					return;
+				} catch {
+					setDropError("load-failed");
+					return;
+				}
 			}
 
-			// Use Electron's webUtils.getPathForFile; File.path was removed in Electron 32+
-			let filePath: string;
-			try {
-				filePath = window.electronAPI.getPathForFile(projectFile);
-			} catch {
-				setDropError("load-failed");
-				return;
-			}
-			if (!filePath) {
-				setDropError("load-failed");
-				return;
-			}
-
-			let result: Awaited<ReturnType<typeof window.electronAPI.loadProjectFileFromPath>>;
-			try {
-				result = await window.electronAPI.loadProjectFileFromPath(filePath);
-			} catch {
-				setDropError("load-failed");
-				return;
-			}
-			if (!result.success || !result.project) {
-				setDropError("load-failed");
-				return;
+			// Handle dropped video media files (.mp4, .webm, .mkv, .avi, .mov)
+			const videoFile = files.find((f) =>
+				/\.(mp4|webm|mkv|avi|mov)$/i.test(f.name),
+			);
+			if (videoFile) {
+				try {
+					const videoUrl = URL.createObjectURL(videoFile);
+					onVideoImported(videoUrl);
+					return;
+				} catch {
+					setDropError("load-failed");
+					return;
+				}
 			}
 
-			onProjectOpened(result.project, result.path ?? null);
+			setDropError("unsupported-format");
 		},
-		[onProjectOpened],
+		[onProjectOpened, onVideoImported],
 	);
 
 	return (
@@ -113,7 +116,7 @@ export function EditorEmptyState({ onVideoImported, onProjectOpened }: EditorEmp
 		>
 			{/* Drop overlay */}
 			{isDraggingOver && (
-				<div className="pointer-events-none absolute inset-4 z-50 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-white/40 bg-[#09090b]/90 backdrop-blur-sm">
+				<div className="pointer-events-none absolute inset-4 z-50 flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-white/40 bg-[#09090b]/90 backdrop-blur-sm">
 					<Upload className="mb-3 h-10 w-10 text-white/80" />
 					<p className="text-base font-semibold text-white/80">{te("emptyState.dropOverlay")}</p>
 				</div>
@@ -121,7 +124,7 @@ export function EditorEmptyState({ onVideoImported, onProjectOpened }: EditorEmp
 
 			{/* Drop error dialog */}
 			<Dialog open={dropError !== null} onOpenChange={(open) => !open && setDropError(null)}>
-				<DialogContent className="bg-[#09090b] border-white/10 rounded-2xl max-w-sm p-6 gap-0">
+				<DialogContent className="bg-[#09090b] border-white/10 rounded-xl max-w-sm p-6 gap-0">
 					<DialogHeader className="mb-4">
 						<div className="flex items-center gap-3">
 							<img
@@ -160,7 +163,7 @@ export function EditorEmptyState({ onVideoImported, onProjectOpened }: EditorEmp
 				</DialogContent>
 			</Dialog>
 
-			<div className="relative flex flex-col items-center gap-8 px-6 text-center">
+			<div className="studio-welcome relative flex flex-col items-center gap-8 px-6 text-center">
 				<div className="flex flex-col items-center gap-4">
 					<img
 						src="/logo.png"
@@ -169,7 +172,7 @@ export function EditorEmptyState({ onVideoImported, onProjectOpened }: EditorEmp
 						className="h-12 w-auto opacity-90"
 					/>
 					<p className="text-[10px] font-semibold uppercase tracking-[0.28em] text-white/35">
-						foOom Studio
+						foOm Studio
 					</p>
 				</div>
 
@@ -183,7 +186,7 @@ export function EditorEmptyState({ onVideoImported, onProjectOpened }: EditorEmp
 				</div>
 
 				{/* Actions */}
-				<div className="flex flex-col gap-3 w-full max-w-xs">
+				<div className="studio-welcome-actions flex flex-col gap-3 w-full max-w-xs">
 					<button
 						type="button"
 						onClick={handleImportVideo}

@@ -1,4 +1,7 @@
 import type { Soundtrack } from "@/lib/soundtrack";
+import { detectFillerCaptions, transcriptSelectionToCuts } from "@/lib/captionExport";
+import { detectSensitiveTextFindings } from "@/lib/privacyReview";
+import { MP4_EXPORT_PRESETS } from "@/lib/exporter/mp4ExportSettings";
 import type { PaddingEdges } from "@/lib/canvasPadding";
 import { MAC_ARROW_OPTIONS } from "@/lib/cursor/macCursors";
 import * as SliderPrimitive from "@radix-ui/react-slider";
@@ -6,44 +9,33 @@ import {
   Captions,
   Crop,
   Download,
-  Film,
-  Image,
-  ImagePlus,
   Lock,
   AudioLines,
   Layers,
   MousePointer2,
   Scan,
+  Scissors,
   Share2,
   Sparkles,
   Trash2,
   Unlock,
-  Upload,
   Webcam,
   Volume2,
   VolumeX,
   WandSparkles,
   Waves,
   X,
+  Zap,
   ZoomIn,
-} from "lucide-react";
-import { type ComponentType, useCallback, useEffect, useMemo, useRef, useState } from "react";
+} from "@/components/icons/MacIcons";
+import { type ComponentType, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { LoupeRegion, ZoomEasingCurve } from "./types";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useScopedT } from "@/contexts/I18nContext";
-import { WEBCAM_LAYOUT_PRESETS } from "@/lib/compositeLayout";
 import type { ExportFormat, ExportQuality, GifFrameRate, GifSizePreset } from "@/lib/exporter";
 import {
   calculateEffectiveSourceDimensions,
@@ -52,10 +44,10 @@ import {
   GIF_SIZE_PRESETS,
 } from "@/lib/exporter";
 import { cn } from "@/lib/utils";
+import { PanelsTopLeft } from "lucide-react";
 import { resolveImageWallpaperUrl, WALLPAPER_PATHS, BG_GRADIENT_PATHS } from "@/lib/wallpaper";
 import {
   type AspectRatio,
-  isPortraitAspectRatio,
   getAspectRatioValue,
   getNativeAspectRatioValue,
 } from "@/utils/aspectRatioUtils";
@@ -63,12 +55,13 @@ import { getTestId } from "@/utils/getTestId";
 import ColorPicker from "../ui/color-picker";
 import { AnnotationSettingsPanel } from "./AnnotationSettingsPanel";
 import { BlurSettingsPanel } from "./BlurSettingsPanel";
-import { BACKGROUND_IMAGE_ACCEPT, isSupportedBackgroundImageType } from "./backgroundImageUpload";
+import "./editor-sidebar.css";
 import { PaddingControl } from "./PaddingControl";
 import { CropControl } from "./CropControl";
 import { parseCustomPlaybackSpeedInput } from "./customPlaybackSpeed";
 import {
   DEFAULT_CURSOR_SETTINGS,
+  DEFAULT_EDITOR_APPEARANCE_SETTINGS,
   DEFAULT_EDITOR_LAYOUT_SETTINGS,
   DEFAULT_EXPORT_SETTINGS,
   DEFAULT_GIF_SETTINGS,
@@ -245,6 +238,9 @@ const GRADIENTS = [
 ];
 
 interface SettingsPanelProps {
+  onPanelModeChange?: (mode: SettingsPanelMode) => void;
+  layoutControlsInPreview?: boolean;
+  layoutControls?: ReactNode;
   selected: string;
   onWallpaperChange: (path: string) => void;
   selectedZoomDepth?: ZoomDepth | null;
@@ -265,6 +261,18 @@ interface SettingsPanelProps {
   onZoomDelete?: (id: string) => void;
   selectedZoomRotationPreset?: Rotation3DPreset | null;
   onZoomRotationPresetChange?: (preset: Rotation3DPreset | null) => void;
+  selectedZoomEasingCurve?: ZoomEasingCurve;
+  onZoomEasingCurveChange?: (curve: ZoomEasingCurve) => void;
+  backgroundOpacity?: number;
+  onBackgroundOpacityChange?: (opacity: number) => void;
+  backgroundFit?: "cover" | "contain" | "fill";
+  onBackgroundFitChange?: (fit: "cover" | "contain" | "fill") => void;
+  frameBorderWidth?: number;
+  onFrameBorderWidthChange?: (width: number) => void;
+  frameBorderColor?: string;
+  onFrameBorderColorChange?: (color: string) => void;
+  frameBorderOpacity?: number;
+  onFrameBorderOpacityChange?: (opacity: number) => void;
   selectedTrimId?: string | null;
   onTrimDelete?: (id: string) => void;
   shadowIntensity?: number;
@@ -345,6 +353,11 @@ interface SettingsPanelProps {
   onWebcamMirroredChange?: (mirrored: boolean) => void;
   webcamReactiveZoom?: boolean;
   onWebcamReactiveZoomChange?: (reactive: boolean) => void;
+  threeDRotationPreset?: Rotation3DPreset | null;
+  onThreeDRotationPresetChange?: (preset: Rotation3DPreset | null) => void;
+  threeDReflection?: number;
+  onThreeDReflectionChange?: (value: number) => void;
+  onThreeDReflectionCommit?: () => void;
   onSaveDiagnostic?: () => Promise<void>;
   showCursor?: boolean;
   onShowCursorChange?: (show: boolean) => void;
@@ -363,11 +376,22 @@ interface SettingsPanelProps {
   hasCursorData?: boolean;
   showCursorSettings?: boolean;
   onAddZoom?: () => void;
+  loupeRegions?: LoupeRegion[];
+  selectedLoupeId?: string | null;
+  onSelectLoupe?: (id: string | null) => void;
+  onAddLoupe?: () => void;
+  onUpdateLoupe?: (id: string, patch: Partial<LoupeRegion>) => void;
+  onDeleteLoupe?: (id: string) => void;
   soundtrack?: Soundtrack | null;
   onSoundtrackChange?: (track: Soundtrack | null) => void;
   onGenerateCaptions?: () => void;
   isGeneratingCaptions?: boolean;
+  onRemoveSilence?: (options?: { action?: "trim" | "speed"; thresholdDb?: number; minSilenceSec?: number }) => void;
+  isRemovingSilence?: boolean;
   onAddCaption?: () => void;
+  onExportCaptions?: () => void;
+  durationMs?: number;
+  onCutTranscriptSelection?: (cuts: import("./types").TrimRegion[]) => void;
   onAddBlur?: () => void;
   onSelectZoom?: (id: string | null) => void;
   onSelectTrim?: (id: string | null) => void;
@@ -387,7 +411,7 @@ const ZOOM_DEPTH_OPTIONS: Array<{ depth: ZoomDepth; label: string }> = [
   { depth: 6, label: "5×" },
 ];
 
-type SettingsPanelMode =
+export type SettingsPanelMode =
   | "background"
   | "timeline"
   | "zoom"
@@ -397,19 +421,6 @@ type SettingsPanelMode =
   | "captions"
   | "audio"
   | "export";
-
-const MP4_EXPORT_SHORT_SIDES = {
-  low: 480,
-  medium: 720,
-  good: 1080,
-  ultra: 2160,
-} as const;
-
-const MP4_EXPORT_QUALITY_LABELS: Record<ExportQuality, string> = {
-  medium: "720p",
-  good: "1080p",
-  source: "Source",
-};
 
 const WEBCAM_POSITION_PRESETS: Array<{
   label: string;
@@ -444,6 +455,9 @@ function formatSourceDimensions(videoElement?: HTMLVideoElement | null, cropRegi
 }
 
 export function SettingsPanel({
+  onPanelModeChange,
+  layoutControlsInPreview = false,
+  layoutControls,
   selected,
   onWallpaperChange,
   selectedZoomDepth,
@@ -464,6 +478,18 @@ export function SettingsPanel({
   onZoomDelete,
   selectedZoomRotationPreset,
   onZoomRotationPresetChange,
+  selectedZoomEasingCurve = "smooth",
+  onZoomEasingCurveChange,
+  backgroundOpacity = 1,
+  onBackgroundOpacityChange,
+  backgroundFit = "cover",
+  onBackgroundFitChange,
+  frameBorderWidth = 0,
+  onFrameBorderWidthChange,
+  frameBorderColor = "#ffffff",
+  onFrameBorderColorChange,
+  frameBorderOpacity = 0.25,
+  onFrameBorderOpacityChange,
   selectedTrimId,
   onTrimDelete,
   shadowIntensity = 0,
@@ -474,7 +500,7 @@ export function SettingsPanel({
   motionBlurAmount = 0,
   onMotionBlurChange,
   onMotionBlurCommit,
-  borderRadius = 0,
+  borderRadius = DEFAULT_EDITOR_APPEARANCE_SETTINGS.borderRadius,
   onBorderRadiusChange,
   onBorderRadiusCommit,
   padding = DEFAULT_EDITOR_LAYOUT_SETTINGS.padding,
@@ -539,6 +565,11 @@ export function SettingsPanel({
   onWebcamMirroredChange,
   webcamReactiveZoom = DEFAULT_WEBCAM_SETTINGS.reactiveZoom,
   onWebcamReactiveZoomChange,
+  threeDRotationPreset = null,
+  onThreeDRotationPresetChange,
+  threeDReflection = 0,
+  onThreeDReflectionChange,
+  onThreeDReflectionCommit,
   onSaveDiagnostic,
   showCursor = DEFAULT_CURSOR_SETTINGS.show,
   onShowCursorChange,
@@ -557,7 +588,16 @@ export function SettingsPanel({
   hasCursorData = false,
   showCursorSettings = true,
   onAddZoom,
-  soundtrack, onSoundtrackChange, onGenerateCaptions, isGeneratingCaptions,
+  loupeRegions = [],
+  selectedLoupeId = null,
+  onSelectLoupe,
+  onAddLoupe,
+  onUpdateLoupe,
+  onDeleteLoupe,
+  soundtrack, onSoundtrackChange, onGenerateCaptions, isGeneratingCaptions, onExportCaptions,
+  durationMs = 0,
+  onCutTranscriptSelection,
+  onRemoveSilence, isRemovingSilence = false,
   onAddCaption,
   onAddBlur,
   onSelectZoom,
@@ -567,7 +607,9 @@ export function SettingsPanel({
   onSelectBlur,
 }: SettingsPanelProps) {
   const t = useScopedT("settings");
-  const [activePanelMode, setActivePanelMode] = useState<SettingsPanelMode>("background");
+  const [selectedCaptionIds, setSelectedCaptionIds] = useState<string[]>([]);
+  const [activePanelMode, setActivePanelMode] = useState<SettingsPanelMode>(hasWebcam ? "layout" : "background");
+  useEffect(() => { onPanelModeChange?.(activePanelMode); }, [activePanelMode, onPanelModeChange]);
   const [previewMuted, setPreviewMuted] = useState(() => videoElement?.muted ?? false);
   const [previewVolume, setPreviewVolume] = useState(() =>
     Math.round((videoElement?.volume ?? 1) * 100),
@@ -578,8 +620,6 @@ export function SettingsPanel({
   // on click — never the machine-specific file:// URL.
   const wallpaperPreviewUrls = useMemo(() => WALLPAPER_PATHS.map(resolveImageWallpaperUrl), []);
   const gradientPreviewUrls = useMemo(() => BG_GRADIENT_PATHS.map(resolveImageWallpaperUrl), []);
-  const [customImages, setCustomImages] = useState<string[]>([]);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const colorPalette = [
     "#FF0000",
     "#FFD700",
@@ -603,7 +643,6 @@ export function SettingsPanel({
   const [gradient, setGradient] = useState<string>(GRADIENTS[0]);
   const [cropAspectLocked, setCropAspectLocked] = useState(false);
   const [cropAspectRatio, setCropAspectRatio] = useState("");
-  const isPortraitCanvas = isPortraitAspectRatio(aspectRatio);
 
   // Automatically switch active panel mode to "zoom" when a zoom is selected
   useEffect(() => {
@@ -779,10 +818,10 @@ export function SettingsPanel({
     icon: ComponentType<{ className?: string }>;
     disabled?: boolean;
   }> = [
-    { id: "background", label: "Canvas", icon: ImagePlus },
+    { id: "background", label: "Canvas", icon: PanelsTopLeft },
     { id: "timeline", label: "Timeline Tools", icon: WandSparkles },
     { id: "cursor", label: "Cursor", icon: MousePointer2, disabled: !hasCursorPanel },
-    { id: "layout", label: "Webcam", icon: Webcam, disabled: !hasWebcam },
+    { id: "layout", label: "Camera", icon: Webcam, disabled: !hasWebcam },
     { id: "captions", label: "Captions", icon: Captions },
     { id: "audio", label: "Audio", icon: AudioLines, disabled: !videoElement },
     { id: "export", label: "Export", icon: Download, disabled: !videoElement },
@@ -808,51 +847,6 @@ export function SettingsPanel({
     }
   };
 
-  const handleImageUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const files = event.target.files;
-    if (!files || files.length === 0) return;
-
-    const file = files[0];
-
-    if (!isSupportedBackgroundImageType(file.type, file.name)) {
-      toast.error(t("imageUpload.invalidFileType"), {
-        description: t("imageUpload.jpgOnly"),
-      });
-      event.target.value = "";
-      return;
-    }
-
-    const reader = new FileReader();
-
-    reader.onload = (e) => {
-      const dataUrl = e.target?.result as string;
-      if (dataUrl) {
-        setCustomImages((prev) => [...prev, dataUrl]);
-        onWallpaperChange(dataUrl);
-        toast.success(t("imageUpload.uploadSuccess"));
-      }
-    };
-
-    reader.onerror = () => {
-      toast.error(t("imageUpload.failedToUpload"), {
-        description: t("imageUpload.errorReading"),
-      });
-    };
-
-    reader.readAsDataURL(file);
-    // Reset input so the same file can be selected again
-    event.target.value = "";
-  };
-
-  const handleRemoveCustomImage = (imageUrl: string, event: React.MouseEvent) => {
-    event.stopPropagation();
-    setCustomImages((prev) => prev.filter((img) => img !== imageUrl));
-    // If the removed image was selected, clear selection
-    if (selected === imageUrl) {
-      onWallpaperChange(WALLPAPER_PATHS[0]);
-    }
-  };
-
   // Find selected annotation
   const selectedAnnotation = selectedAnnotationId
     ? annotationRegions.find((a) => a.id === selectedAnnotationId)
@@ -869,7 +863,7 @@ export function SettingsPanel({
     onAnnotationDelete
   ) {
     return (
-      <div className="editor-inspector-shell flex min-w-0 flex-col h-full overflow-hidden">
+      <div className="editor-inspector-shell flex min-w-0 flex-col h-full overflow-hidden" data-panel-mode={activePanelMode}>
         <div className="min-h-0 flex-1 overflow-hidden">
           <AnnotationSettingsPanel
             annotation={selectedAnnotation}
@@ -894,7 +888,7 @@ export function SettingsPanel({
 
   if (selectedBlur && onBlurDataChange && onBlurDelete) {
     return (
-      <div className="editor-inspector-shell flex min-w-0 flex-col h-full overflow-hidden">
+      <div className="editor-inspector-shell flex min-w-0 flex-col h-full overflow-hidden" data-panel-mode={activePanelMode}>
         <div className="min-h-0 flex-1 overflow-hidden">
           <BlurSettingsPanel
             blurRegion={selectedBlur}
@@ -909,11 +903,12 @@ export function SettingsPanel({
   }
 
   return (
-    <div className="editor-inspector-shell flex min-w-0 flex-col h-full overflow-hidden">
+    <div className="editor-inspector-shell flex min-w-0 flex-col h-full overflow-hidden" data-panel-mode={activePanelMode}>
       <div className="studio-inspector-layout flex min-h-0 flex-1">
         <div
           className="settings-mode-rail studio-inspector-tabs flex shrink-0 items-center gap-1"
           aria-label="Composition tools"
+          role="group"
         >
           {panelModes.map((mode) => {
             const Icon = mode.icon;
@@ -1075,6 +1070,26 @@ export function SettingsPanel({
               </div>
 
               <div className="foom-inspector-card">
+                <div className="flex items-center justify-between mb-3">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Easing curve</span>
+                  <div className="grid grid-cols-4 gap-0.5 rounded-lg border border-white/[0.06] bg-white/[0.035] p-0.5">
+                    {(["smooth", "snappy", "ease-in-out", "linear"] as const).map((curve) => (
+                      <button
+                        key={curve}
+                        type="button"
+                        onClick={() => onZoomEasingCurveChange?.(curve)}
+                        className={cn(
+                          "h-6 rounded-md px-1.5 text-[10px] font-semibold capitalize transition-all cursor-pointer",
+                          selectedZoomEasingCurve === curve
+                            ? "bg-[#D4D4D8] text-[#09090b]"
+                            : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-200",
+                        )}
+                      >
+                        {curve === "ease-in-out" ? "Ease" : curve}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                     {t("zoom.focusMode.title")}
@@ -1329,46 +1344,100 @@ export function SettingsPanel({
                       Add Zoom Region
                     </Button>
                   </div>
+                  {onAddLoupe && (
+                    <div className="foom-inspector-card space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-slate-200">Glass Loupe</span>
+                        <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={onAddLoupe}>
+                          Add Loupe
+                        </Button>
+                      </div>
+                      {loupeRegions.length === 0 ? (
+                        <p className="text-[11px] text-slate-500">Add a localized magnification lens at the playhead.</p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {loupeRegions.map((loupe, idx) => (
+                            <div
+                              key={loupe.id}
+                              className={cn(
+                                "flex items-center justify-between rounded-md border px-2 py-1 text-[11px] cursor-pointer",
+                                selectedLoupeId === loupe.id
+                                  ? "border-white/30 bg-white/10 text-white"
+                                  : "border-white/5 bg-white/[0.03] text-slate-300",
+                              )}
+                              onClick={() => onSelectLoupe?.(loupe.id)}
+                            >
+                              <span>Loupe #{idx + 1} · {loupe.magnification.toFixed(1)}×</span>
+                              <button
+                                type="button"
+                                aria-label={`Delete loupe ${idx + 1}`}
+                                onClick={(e) => { e.stopPropagation(); onDeleteLoupe?.(loupe.id); }}
+                                className="text-slate-400 hover:text-red-400"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {(() => {
+                        const active = loupeRegions.find((l) => l.id === selectedLoupeId) ?? loupeRegions[0];
+                        if (!active || !onUpdateLoupe) return null;
+                        return (
+                          <div className="space-y-2 border-t border-white/10 pt-2">
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {(["circle", "rounded"] as const).map((shape) => (
+                                <Button
+                                  key={shape}
+                                  type="button"
+                                  size="sm"
+                                  variant={(active.shape ?? "circle") === shape ? "default" : "outline"}
+                                  className="h-6 text-[10px] capitalize"
+                                  onClick={() => onUpdateLoupe(active.id, { shape })}
+                                >
+                                  {shape}
+                                </Button>
+                              ))}
+                            </div>
+                            <label className="block text-[11px] text-slate-300">
+                              Magnification · {active.magnification.toFixed(1)}×
+                              <input type="range" min="1.2" max="4.0" step="0.1" value={active.magnification}
+                                onChange={(e) => onUpdateLoupe(active.id, { magnification: Number(e.target.value) })}
+                                className="mt-1 w-full accent-zinc-300" />
+                            </label>
+                            <label className="block text-[11px] text-slate-300">
+                              Size · {Math.round(active.sizePercent)}%
+                              <input type="range" min="8" max="45" step="1" value={active.sizePercent}
+                                onChange={(e) => onUpdateLoupe(active.id, { sizePercent: Number(e.target.value) })}
+                                className="mt-1 w-full accent-zinc-300" />
+                            </label>
+                            <div className="grid grid-cols-2 gap-2">
+                              <label className="block text-[11px] text-slate-300">
+                                X · {Math.round(active.cx * 100)}%
+                                <input type="range" min="0" max="100" step="1" value={Math.round(active.cx * 100)}
+                                  onChange={(e) => onUpdateLoupe(active.id, { cx: Number(e.target.value) / 100 })}
+                                  className="mt-1 w-full accent-zinc-300" />
+                              </label>
+                              <label className="block text-[11px] text-slate-300">
+                                Y · {Math.round(active.cy * 100)}%
+                                <input type="range" min="0" max="100" step="1" value={Math.round(active.cy * 100)}
+                                  onChange={(e) => onUpdateLoupe(active.id, { cy: Number(e.target.value) / 100 })}
+                                  className="mt-1 w-full accent-zinc-300" />
+                              </label>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
                 </div>
               )}
 
               {hasWebcam && activePanelMode === "layout" && (
                 <div className="space-y-3">
-                  <div className="foom-inspector-card">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
-                      {t("layout.preset")}
-                    </div>
-                    <Select
-                      value={webcamLayoutPreset}
-                      onValueChange={(value: WebcamLayoutPreset) =>
-                        onWebcamLayoutPresetChange?.(value)
-                      }
-                    >
-                      <SelectTrigger className="h-8 bg-black/20 border-white/10 text-xs cursor-pointer">
-                        <SelectValue placeholder={t("layout.selectPreset")} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {WEBCAM_LAYOUT_PRESETS.filter((preset) => {
-                          if (preset.value === "vertical-stack") return isPortraitCanvas;
-                          if (preset.value === "dual-frame") return !isPortraitCanvas;
-                          return true;
-                        }).map((preset) => (
-                          <SelectItem key={preset.value} value={preset.value} className="text-xs">
-                            {preset.value === "picture-in-picture"
-                              ? t("layout.pictureInPicture")
-                              : preset.value === "vertical-stack"
-                                ? t("layout.verticalStack")
-                                : preset.value === "no-webcam"
-                                  ? t("layout.noWebcam")
-                                  : preset.value === "dual-frame"
-                                    ? t("layout.dualFrame")
-                                    : preset.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
+                  {layoutControls && <div className="layout-toolbar-controls">{layoutControls}</div>}
 
+                  {!layoutControlsInPreview && <>
                   {webcamLayoutPreset === "picture-in-picture" && (
                     <div className="foom-inspector-card">
                       <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
@@ -1565,11 +1634,127 @@ export function SettingsPanel({
                       </div>
                     </div>
                   )}
+                  </>}
                 </div>
               )}
 
               {activePanelMode === "background" && (
                 <div className="foom-canvas-panel space-y-4">
+                  <div className="foom-canvas-background-card">
+                  <div className="mb-3 flex items-center justify-between">
+                    <div>
+                      <h3 className="text-[12px] font-semibold text-zinc-100">Background</h3>
+                      <p className="mt-1 text-[10px] text-zinc-500">Choose a backdrop for your canvas.</p>
+                    </div>
+                    <span className="foom-canvas-background-current" title="Current background">
+                      {selected === "transparent" ? "Clear" : "Style"}
+                    </span>
+                  </div>
+                  <div className="foom-inspector-card foom-canvas-background-inner">
+                    <Tabs defaultValue="wallpaper" className="w-full">
+                      <TabsList className="foom-canvas-tabs mb-4 grid w-full grid-cols-3 rounded-xl p-1">
+                        <TabsTrigger
+                          value="wallpaper"
+                          className="foom-canvas-tab"
+                        >
+                          Wallpapers
+                        </TabsTrigger>
+                        <TabsTrigger
+                          value="gradient"
+                          className="foom-canvas-tab"
+                        >
+                          {t("background.gradient")}
+                        </TabsTrigger>
+                        <TabsTrigger
+                          value="color"
+                          className="foom-canvas-tab"
+                        >
+                          {t("background.color")}
+                        </TabsTrigger>
+                      </TabsList>
+
+                      <TabsContent value="wallpaper" className="mt-0">
+                        <div className="grid grid-cols-5 gap-1.5">
+                          {WALLPAPER_PATHS.map((canonicalPath, i) => {
+                            const previewUrl = wallpaperPreviewUrls[i] ?? canonicalPath;
+                            const isSelected = selected === canonicalPath;
+                            return (
+                              <button
+                                key={canonicalPath}
+                                type="button"
+                                className={cn(
+                                  "aspect-square w-full rounded-[6px] border overflow-hidden cursor-pointer transition-colors duration-150 bg-[#1f1f1f]",
+                                  isSelected
+                                    ? "border-[#f5f5f5] ring-1 ring-[#f5f5f5]"
+                                    : "border-[#292929] hover:border-[#404040] opacity-85 hover:opacity-100",
+                                )}
+                                onClick={() => onWallpaperChange(canonicalPath)}
+                                aria-label={`Select wallpaper ${i + 1}`}
+                                aria-pressed={isSelected}
+                              >
+                                <img
+                                  src={previewUrl}
+                                  alt=""
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="h-full w-full object-cover"
+                                />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </TabsContent>
+
+
+                      <TabsContent value="color" className="mt-0">
+                        <ColorPicker
+                          selectedColor={selectedColor}
+                          colorPalette={colorPalette}
+                          translations={{
+                            colorWheel: t("background.colorWheel"),
+                            colorPalette: t("background.colorPalette"),
+                          }}
+                          onUpdateColor={(color) => {
+                            setSelectedColor(color);
+                            onWallpaperChange(color);
+                          }}
+                        />
+                      </TabsContent>
+
+                      <TabsContent value="gradient" className="mt-0">
+                        <div className="grid grid-cols-5 gap-1.5">
+                          {BG_GRADIENT_PATHS.map((canonicalPath, i) => {
+                            const previewUrl = gradientPreviewUrls[i] ?? canonicalPath;
+                            const isSelected = selected === canonicalPath;
+                            return (
+                              <button
+                                key={canonicalPath}
+                                type="button"
+                                className={cn(
+                                  "aspect-square w-full rounded-[6px] border overflow-hidden cursor-pointer transition-colors duration-150 bg-[#1f1f1f]",
+                                  isSelected
+                                    ? "border-[#f5f5f5] ring-1 ring-[#f5f5f5]"
+                                    : "border-[#292929] hover:border-[#404040] opacity-85 hover:opacity-100",
+                                )}
+                                onClick={() => onWallpaperChange(canonicalPath)}
+                                aria-label={`Select gradient ${i + 1}`}
+                                aria-pressed={isSelected}
+                              >
+                                <img
+                                  src={previewUrl}
+                                  alt=""
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="h-full w-full object-cover"
+                                />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </TabsContent>
+                    </Tabs>
+                  </div>
+                </div>
                   <div className="foom-canvas-blur-card flex items-center justify-between gap-3">
                     <span className="text-[11px] font-medium text-zinc-200">{t("effects.blurBg")}</span>
                     <Switch
@@ -1618,6 +1803,103 @@ export function SettingsPanel({
                         <Slider value={[motionBlurAmount]} onValueChange={(values) => onMotionBlurChange?.(values[0])}
                           onValueCommit={() => onMotionBlurCommit?.()} min={0} max={1} step={0.01}
                           className="foom-canvas-slider" aria-label={t("effects.motionBlur")} />
+                      </div>
+                      <div className="foom-canvas-control">
+                        <div className="foom-canvas-control-heading">
+                          <span className="foom-canvas-control-label">Background opacity</span>
+                          <output>{Math.round(backgroundOpacity * 100)}%</output>
+                        </div>
+                        <Slider value={[backgroundOpacity]} onValueChange={(values) => onBackgroundOpacityChange?.(values[0])}
+                          min={0} max={1} step={0.05} className="foom-canvas-slider" aria-label="Background opacity" />
+                      </div>
+                      <div className="foom-canvas-control">
+                        <div className="foom-canvas-control-heading">
+                          <span className="foom-canvas-control-label">Background fit</span>
+                          <output className="capitalize">{backgroundFit}</output>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5 mt-1.5">
+                          {(["cover", "contain", "fill"] as const).map((fit) => (
+                            <Button
+                              key={fit}
+                              type="button"
+                              onClick={() => onBackgroundFitChange?.(fit)}
+                              className={cn(
+                                "h-7 w-full rounded-lg border px-1 text-center text-[11px] font-semibold capitalize transition-all cursor-pointer",
+                                backgroundFit === fit
+                                  ? "border-[#D4D4D8]/60 bg-[#D4D4D8] text-[#09090b]"
+                                  : "border-white/[0.06] bg-white/[0.035] text-slate-400 hover:bg-white/[0.075] hover:text-slate-200",
+                              )}
+                            >
+                              {fit}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="foom-canvas-control">
+                        <div className="foom-canvas-control-heading">
+                          <span className="foom-canvas-control-label">Frame border</span>
+                          <output>{frameBorderWidth}px</output>
+                        </div>
+                        <Slider value={[frameBorderWidth]} onValueChange={(values) => onFrameBorderWidthChange?.(values[0])}
+                          min={0} max={16} step={1} className="foom-canvas-slider" aria-label="Frame border thickness" />
+                        {frameBorderWidth > 0 && (
+                          <div className="mt-2 flex items-center gap-2">
+                            <input
+                              type="color"
+                              aria-label="Frame border color"
+                              value={frameBorderColor}
+                              onChange={(e) => onFrameBorderColorChange?.(e.target.value)}
+                              className="h-6 w-8 cursor-pointer rounded border border-white/10 bg-transparent p-0"
+                            />
+                            <Slider value={[frameBorderOpacity]} onValueChange={(values) => onFrameBorderOpacityChange?.(values[0])}
+                              min={0} max={1} step={0.05} className="foom-canvas-slider flex-1" aria-label="Frame border opacity" />
+                            <span className="text-[10px] text-zinc-400 w-8 text-right">{Math.round(frameBorderOpacity * 100)}%</span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="foom-canvas-control">
+                        <div className="foom-canvas-control-heading">
+                          <span className="foom-canvas-control-label">{t("zoom.threeD.title")}</span>
+                          <output>{threeDRotationPreset ? t(`zoom.threeD.preset.${threeDRotationPreset}`) : t("effects.off")}</output>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5 mt-1.5">
+                          {ROTATION_3D_PRESET_ORDER.map((preset) => {
+                            const isActive = threeDRotationPreset === preset;
+                            return (
+                              <Button
+                                key={preset}
+                                type="button"
+                                onClick={() => onThreeDRotationPresetChange?.(isActive ? null : preset)}
+                                className={cn(
+                                  "h-7 w-full rounded-lg border px-1 text-center transition-all duration-150 ease-out cursor-pointer",
+                                  isActive
+                                    ? "border-[#D4D4D8]/60 bg-[#D4D4D8] text-[#09090b]"
+                                    : "border-white/[0.06] bg-white/[0.035] text-slate-400 hover:bg-white/[0.075] hover:border-white/15 hover:text-slate-200",
+                                )}
+                              >
+                                <span className="text-[11px] font-semibold capitalize">
+                                  {t(`zoom.threeD.preset.${preset}`)}
+                                </span>
+                              </Button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div className="foom-canvas-control">
+                        <div className="foom-canvas-control-heading">
+                          <span className="foom-canvas-control-label">3D Reflection</span>
+                          <output>{Math.round(threeDReflection * 100)}%</output>
+                        </div>
+                        <Slider
+                          value={[threeDReflection]}
+                          onValueChange={(values) => onThreeDReflectionChange?.(values[0])}
+                          onValueCommit={() => onThreeDReflectionCommit?.()}
+                          min={0}
+                          max={1}
+                          step={0.01}
+                          className="foom-canvas-slider"
+                          aria-label="3D Reflection"
+                        />
                       </div>
                     </div>
                   </div>
@@ -1816,7 +2098,38 @@ export function SettingsPanel({
               {activePanelMode === "captions" && (
                 <div className="space-y-3">
                   <div className="foom-inspector-card space-y-3">
-                    <h3 className="text-xs font-semibold text-white">Captions</h3>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-white">Captions</h3>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-[11px]"
+                          disabled={!annotationRegions.some(region => region.type === "text")}
+                          onClick={() => {
+                            const textCues = annotationRegions
+                              .filter(r => r.type === "text")
+                              .map(r => ({
+                                id: r.id,
+                                startMs: r.startMs,
+                                endMs: r.endMs,
+                                text: r.textContent || r.content || "",
+                              }));
+                            const findings = detectSensitiveTextFindings(textCues);
+                            if (findings.length === 0) {
+                              toast.success("Privacy review: no emails, tokens, or IPs found.");
+                            } else {
+                              toast.warning(
+                                `Privacy review found ${findings.length} sensitive item${findings.length === 1 ? "" : "s"} (${findings.map(f => f.label).slice(0, 3).join(", ")}).`,
+                              );
+                            }
+                          }}
+                        >
+                          Privacy review
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={onExportCaptions} disabled={!videoElement || !annotationRegions.some(region => region.type === "text")}>Export SRT</Button>
+                      </div>
+                    </div>
                     <p className="text-[11px] text-slate-400">Add a caption at the playhead or generate captions from the recording.</p>
                     <div className="grid grid-cols-2 gap-2">
                       <Button size="sm" onClick={onAddCaption} disabled={!videoElement}>Add caption</Button>
@@ -1824,14 +2137,91 @@ export function SettingsPanel({
                     </div>
                   </div>
                   <div className="foom-inspector-card space-y-2">
-                    <h3 className="text-[10px] uppercase tracking-wider text-slate-400">Caption list</h3>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-[10px] uppercase tracking-wider text-slate-400">Caption list</h3>
+                      {(() => {
+                        const textCaptions = annotationRegions
+                          .filter(region => region.type === "text")
+                          .sort((a, b) => a.startMs - b.startMs);
+                        if (textCaptions.length === 0) return null;
+                        const selectedSet = new Set(selectedCaptionIds);
+                        const selectedCount = textCaptions.filter(r => selectedSet.has(r.id)).length;
+                        const fillerSegments = detectFillerCaptions(
+                          textCaptions.map(r => ({
+                            startSec: r.startMs / 1000,
+                            endSec: r.endMs / 1000,
+                            text: r.textContent || r.content || "",
+                          })),
+                        );
+                        const fillerIds = textCaptions
+                          .filter(r =>
+                            fillerSegments.some(
+                              f => Math.abs(f.startSec * 1000 - r.startMs) < 1 && Math.abs(f.endSec * 1000 - r.endMs) < 1,
+                            ),
+                          )
+                          .map(r => r.id);
+                        return (
+                          <div className="flex items-center gap-1.5">
+                            {fillerIds.length > 0 && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-6 px-2 text-[10px] text-amber-300 hover:bg-amber-400/10 hover:text-amber-200"
+                                onClick={() => setSelectedCaptionIds(fillerIds)}
+                              >
+                                Select fillers ({fillerIds.length})
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={selectedCount === 0 || durationMs <= 0 || !onCutTranscriptSelection}
+                              className="h-6 px-2 text-[10px]"
+                              onClick={() => {
+                                const selectedSegments = textCaptions
+                                  .filter(r => selectedSet.has(r.id))
+                                  .map(r => ({
+                                    startSec: r.startMs / 1000,
+                                    endSec: r.endMs / 1000,
+                                    text: r.textContent || r.content || "",
+                                  }));
+                                const cuts = transcriptSelectionToCuts(selectedSegments, durationMs);
+                                if (cuts.length > 0) {
+                                  onCutTranscriptSelection?.(cuts);
+                                  setSelectedCaptionIds([]);
+                                }
+                              }}
+                            >
+                              Cut selected ({selectedCount})
+                            </Button>
+                          </div>
+                        );
+                      })()}
+                    </div>
                     {annotationRegions.filter(region => region.type === "text").length === 0 && <p className="text-[11px] text-slate-500">Captions will appear here in playback order.</p>}
-                    {annotationRegions.filter(region => region.type === "text").sort((a,b) => a.startMs - b.startMs).map(region => (
-                      <button type="button" key={region.id} onClick={() => onSelectAnnotation?.(region.id)} className="flex w-full items-center gap-2 rounded-lg bg-white/5 p-2 text-left text-xs hover:bg-white/10">
-                        <span className="shrink-0 font-mono text-slate-400">{(region.startMs / 1000).toFixed(1)}s</span>
-                        <span className="truncate">{region.textContent || region.content || "Caption"}</span>
-                      </button>
-                    ))}
+                    {annotationRegions.filter(region => region.type === "text").sort((a,b) => a.startMs - b.startMs).map(region => {
+                      const isChecked = selectedCaptionIds.includes(region.id);
+                      return (
+                        <div key={region.id} className="flex w-full items-center gap-2 rounded-lg bg-white/5 p-2 text-left text-xs hover:bg-white/10">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select caption at ${(region.startMs / 1000).toFixed(1)}s for trim cut`}
+                            checked={isChecked}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setSelectedCaptionIds(prev =>
+                                checked ? [...prev, region.id] : prev.filter(id => id !== region.id),
+                              );
+                            }}
+                            className="h-3.5 w-3.5 shrink-0 accent-zinc-300"
+                          />
+                          <button type="button" onClick={() => onSelectAnnotation?.(region.id)} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                            <span className="shrink-0 font-mono text-slate-400">{(region.startMs / 1000).toFixed(1)}s</span>
+                            <span className="truncate">{region.textContent || region.content || "Caption"}</span>
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -1853,9 +2243,21 @@ export function SettingsPanel({
                       }}>{soundtrack ? "Replace audio" : "Import audio"}</Button>
                       {soundtrack && <Button size="sm" variant="ghost" onClick={() => onSoundtrackChange?.(null)}>Remove</Button>}
                     </div>
-                    {soundtrack && <label className="block text-xs">Track volume · {Math.round(soundtrack.volume * 100)}%
-                      <input aria-label="Imported audio volume" type="range" min="0" max="100" className="mt-2 w-full accent-zinc-300" value={Math.round(soundtrack.volume * 100)} onChange={event => onSoundtrackChange?.({ ...soundtrack, volume: Number(event.target.value) / 100 })}/>
-                    </label>}
+                    {soundtrack && (
+                      <div className="space-y-2.5">
+                        <label className="block text-xs">Track volume · {Math.round(soundtrack.volume * 100)}%
+                          <input aria-label="Imported audio volume" type="range" min="0" max="100" className="mt-2 w-full accent-zinc-300" value={Math.round(soundtrack.volume * 100)} onChange={event => onSoundtrackChange?.({ ...soundtrack, volume: Number(event.target.value) / 100 })}/>
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="block text-[11px] text-slate-300">Fade in · {((soundtrack.fadeInMs ?? 0) / 1000).toFixed(1)}s
+                            <input aria-label="Imported audio fade in" type="range" min="0" max="5000" step="500" className="mt-1.5 w-full accent-zinc-300" value={soundtrack.fadeInMs ?? 0} onChange={event => onSoundtrackChange?.({ ...soundtrack, fadeInMs: Number(event.target.value) })}/>
+                          </label>
+                          <label className="block text-[11px] text-slate-300">Fade out · {((soundtrack.fadeOutMs ?? 0) / 1000).toFixed(1)}s
+                            <input aria-label="Imported audio fade out" type="range" min="0" max="5000" step="500" className="mt-1.5 w-full accent-zinc-300" value={soundtrack.fadeOutMs ?? 0} onChange={event => onSoundtrackChange?.({ ...soundtrack, fadeOutMs: Number(event.target.value) })}/>
+                          </label>
+                        </div>
+                      </div>
+                    )}
                   </div>
                   <div className="foom-inspector-card flex items-center justify-between gap-3">
                     <div>
@@ -1876,15 +2278,14 @@ export function SettingsPanel({
                     <div className="flex items-center justify-between gap-3">
                       <div>
                         <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 block">
-                          Background Sound Removal
+                          Voice cleanup
                         </span>
                         <p className="mt-1 text-[11px] text-slate-500">
-                          Background sound removal is not available in the current export engine.
+                          Reduce low rumble and high hiss in preview and export. Your original audio is retained.
                         </p>
                       </div>
                       <Switch
-                        checked={false}
-                        disabled
+                        checked={noiseReductionEnabled}
                         onCheckedChange={onNoiseReductionEnabledChange}
                         className="data-[state=checked]:bg-[#D4D4D8]"
                       />
@@ -1892,7 +2293,7 @@ export function SettingsPanel({
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-[10px] font-medium text-slate-300">
                         <span>Cleanup Amount</span>
-                        <span className="font-mono text-slate-500">Unavailable</span>
+                        <span className="font-mono text-slate-500">{Math.round(noiseReductionAmount * 100)}%</span>
                       </div>
                       <Slider
                         value={[noiseReductionAmount]}
@@ -1900,9 +2301,41 @@ export function SettingsPanel({
                         min={0}
                         max={1}
                         step={0.01}
-                        disabled
+                        disabled={!noiseReductionEnabled}
                         className="w-full [&_[role=slider]]:bg-[#D4D4D8] [&_[role=slider]]:border-[#D4D4D8] [&_[role=slider]]:h-3 [&_[role=slider]]:w-3"
                       />
+                    </div>
+                  </div>
+                  <div className="foom-inspector-card space-y-3.5">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 block">
+                          Silence & Pause Removal
+                        </span>
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          Automatically detect silent intervals in speech to tighten your edit.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <Button
+                        type="button"
+                        onClick={() => onRemoveSilence?.({ action: "trim" })}
+                        disabled={isRemovingSilence}
+                        className="w-full flex items-center justify-center gap-1.5 h-8 text-xs font-medium rounded-[6px] bg-[#262626] border border-[#303030] text-[#f5f5f5] hover:bg-[#2d2d2d] transition-colors"
+                      >
+                        <Scissors className="h-3.5 w-3.5" />
+                        <span>Cut Silences</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        onClick={() => onRemoveSilence?.({ action: "speed" })}
+                        disabled={isRemovingSilence}
+                        className="w-full flex items-center justify-center gap-1.5 h-8 text-xs font-medium rounded-[6px] bg-[#1f1f1f] border border-[#303030] text-[#a3a3a3] hover:text-[#f5f5f5] hover:bg-[#292929] transition-colors"
+                      >
+                        <Zap className="h-3.5 w-3.5" />
+                        <span>Speed 3x</span>
+                      </Button>
                     </div>
                   </div>
                   <div className="foom-inspector-card space-y-3.5">
@@ -1971,7 +2404,7 @@ export function SettingsPanel({
                       <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                         Format
                       </div>
-                      <div className="flex bg-white/5 border border-white/5 p-0.5 grid grid-cols-2 h-7 rounded-lg">
+                      <div className="flex bg-white/5 border border-white/5 p-0.5 grid grid-cols-3 h-7 rounded-lg">
                         <button
                           type="button"
                           onClick={() => onExportFormatChange?.("mp4")}
@@ -1983,6 +2416,18 @@ export function SettingsPanel({
                           )}
                         >
                           MP4
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onExportFormatChange?.("webm")}
+                          className={cn(
+                            "rounded-md transition-all text-[10px] font-medium cursor-pointer",
+                            exportFormat === "webm"
+                              ? "bg-white/20 text-white"
+                              : "text-slate-400 hover:text-slate-200",
+                          )}
+                        >
+                          WebM
                         </button>
                         <button
                           type="button"
@@ -1999,14 +2444,14 @@ export function SettingsPanel({
                       </div>
                     </div>
 
-                    {exportFormat === "mp4" && (
+                    {(exportFormat === "mp4" || exportFormat === "webm") && (
                       <div className="space-y-2">
                         <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
                           Resolution
                         </div>
                         <div className="grid grid-cols-2 gap-2">
-                          {(["low", "medium", "good", "ultra", "source"] as ExportQuality[]).map(
-                            (quality) => {
+                          {MP4_EXPORT_PRESETS.map(
+                            ({ value: quality, label }) => {
                               const dimensions = getMp4ExportDimensions(quality);
                               const isSelected = exportQuality === quality;
                               return (
@@ -2022,7 +2467,7 @@ export function SettingsPanel({
                                   )}
                                 >
                                   <span className="text-[10px] font-semibold uppercase tracking-wider">
-                                    {MP4_EXPORT_QUALITY_LABELS[quality]}
+                                    {label}
                                   </span>
                                   <span className="text-[8px] opacity-75 font-mono mt-0.5">
                                     {dimensions.width} x {dimensions.height}
@@ -2117,167 +2562,8 @@ export function SettingsPanel({
                 </div>
               )}
 
-              {activePanelMode === "background" && (
-                <div className="foom-canvas-background-card">
-                  <div className="mb-3 flex items-center justify-between">
-                    <div>
-                      <h3 className="text-[12px] font-semibold text-zinc-100">Background</h3>
-                      <p className="mt-1 text-[10px] text-zinc-500">Choose a backdrop for your canvas.</p>
-                    </div>
-                    <span className="foom-canvas-background-current" title="Current background">
-                      {selected === "transparent" ? "Clear" : "Style"}
-                    </span>
-                  </div>
-                  <div className="foom-inspector-card foom-canvas-background-inner">
-                    <Tabs defaultValue="wallpaper" className="w-full">
-                      <TabsList className="foom-canvas-tabs mb-4 grid w-full grid-cols-4 rounded-xl p-1">
-                        <TabsTrigger
-                          value="wallpaper"
-                          className="foom-canvas-tab"
-                        >
-                          Wallpapers
-                        </TabsTrigger>
-                        <TabsTrigger
-                          value="gradient"
-                          className="foom-canvas-tab"
-                        >
-                          {t("background.gradient")}
-                        </TabsTrigger>
-                        <TabsTrigger
-                          value="color"
-                          className="foom-canvas-tab"
-                        >
-                          {t("background.color")}
-                        </TabsTrigger>
-                        <TabsTrigger
-                          value="image"
-                          className="foom-canvas-tab"
-                        >
-                          {t("background.image")}
-                        </TabsTrigger>
-                      </TabsList>
 
-                      <TabsContent value="wallpaper" className="mt-0">
-                        <div className="grid grid-cols-3 gap-2.5">
-                          {WALLPAPER_PATHS.map((canonicalPath, i) => {
-                            const previewUrl = wallpaperPreviewUrls[i] ?? canonicalPath;
-                            const isSelected = selected === canonicalPath;
-                            return (
-                              <div
-                                key={canonicalPath}
-                                className={cn(
-                                  "aspect-square w-full rounded-lg border overflow-hidden cursor-pointer transition-all duration-150 shadow-sm",
-                                  isSelected
-                                    ? "border-[#D4D4D8] ring-1 ring-[#D4D4D8]/30"
-                                    : "border-white/10 hover:border-[#D4D4D8]/40 opacity-80 hover:opacity-100 bg-white/5",
-                                )}
-                                style={{
-                                  backgroundImage: `url(${previewUrl})`,
-                                  backgroundSize: "cover",
-                                  backgroundPosition: "center",
-                                }}
-                                onClick={() => onWallpaperChange(canonicalPath)}
-                                role="button"
-                              />
-                            );
-                          })}
-                        </div>
-                      </TabsContent>
 
-                      <TabsContent value="image" className="mt-0 space-y-3">
-                        <input
-                          type="file"
-                          ref={fileInputRef}
-                          onChange={handleImageUpload}
-                          accept={BACKGROUND_IMAGE_ACCEPT}
-                          className="hidden"
-                        />
-                        <Button
-                          onClick={() => fileInputRef.current?.click()}
-                          variant="outline"
-                          className="w-full gap-2 bg-white/5 text-slate-200 border-white/10 hover:bg-[#D4D4D8] hover:text-[#09090b] hover:border-[#D4D4D8] transition-all h-7 text-[10px] cursor-pointer"
-                        >
-                          <Upload className="w-3 h-3" />
-                          {t("background.uploadCustom")}
-                        </Button>
-
-                        <div className="grid grid-cols-3 gap-2.5">
-                          {customImages.map((imageUrl, idx) => {
-                            const isSelected = selected === imageUrl;
-                            return (
-                              <div
-                                key={`custom-${idx}`}
-                                className={cn(
-                                  "aspect-square w-full rounded-lg border overflow-hidden cursor-pointer transition-all duration-150 relative group shadow-sm",
-                                  isSelected
-                                    ? "border-[#D4D4D8] ring-1 ring-[#D4D4D8]/30"
-                                    : "border-white/10 hover:border-[#D4D4D8]/40 opacity-80 hover:opacity-100 bg-white/5",
-                                )}
-                                style={{
-                                  backgroundImage: `url(${imageUrl})`,
-                                  backgroundSize: "cover",
-                                  backgroundPosition: "center",
-                                }}
-                                onClick={() => onWallpaperChange(imageUrl)}
-                                role="button"
-                              >
-                                <button
-                                  onClick={(e) => handleRemoveCustomImage(imageUrl, e)}
-                                  className="absolute top-0.5 right-0.5 w-3 h-3 bg-red-500/90 hover:bg-red-500 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity z-10 cursor-pointer"
-                                >
-                                  <X className="w-2 h-2 text-white" />
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="color" className="mt-0">
-                        <ColorPicker
-                          selectedColor={selectedColor}
-                          colorPalette={colorPalette}
-                          translations={{
-                            colorWheel: t("background.colorWheel"),
-                            colorPalette: t("background.colorPalette"),
-                          }}
-                          onUpdateColor={(color) => {
-                            setSelectedColor(color);
-                            onWallpaperChange(color);
-                          }}
-                        />
-                      </TabsContent>
-
-                      <TabsContent value="gradient" className="mt-0">
-                        <div className="grid grid-cols-3 gap-2.5">
-                          {BG_GRADIENT_PATHS.map((canonicalPath, i) => {
-                            const previewUrl = gradientPreviewUrls[i] ?? canonicalPath;
-                            const isSelected = selected === canonicalPath;
-                            return (
-                              <div
-                                key={canonicalPath}
-                                className={cn(
-                                  "aspect-square w-full rounded-lg border overflow-hidden cursor-pointer transition-all duration-150 shadow-sm",
-                                  isSelected
-                                    ? "border-[#D4D4D8] ring-1 ring-[#D4D4D8]/30"
-                                    : "border-white/10 hover:border-[#D4D4D8]/40 opacity-80 hover:opacity-100 bg-white/5",
-                                )}
-                                style={{
-                                  backgroundImage: `url(${previewUrl})`,
-                                  backgroundSize: "cover",
-                                  backgroundPosition: "center",
-                                }}
-                                onClick={() => onWallpaperChange(canonicalPath)}
-                                role="button"
-                              />
-                            );
-                          })}
-                        </div>
-                      </TabsContent>
-                    </Tabs>
-                  </div>
-                </div>
-              )}
             </div>
           )}
         </div>
@@ -2289,7 +2575,7 @@ export function SettingsPanel({
             className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 animate-in fade-in duration-200"
             onClick={() => setShowCropDropdown(false)}
           />
-          <div className="fixed top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 z-[60] bg-[#09090b] rounded-2xl shadow-2xl border border-white/10 p-8 w-[90vw] max-w-5xl max-h-[90vh] overflow-auto animate-in zoom-in-95 duration-200">
+          <div className="fixed top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 z-[60] bg-[#09090b] rounded-xl shadow-2xl border border-white/10 p-8 w-[90vw] max-w-5xl max-h-[90vh] overflow-auto animate-in zoom-in-95 duration-200">
             <div className="flex items-center justify-between mb-6">
               <div>
                 <span className="text-xl font-bold text-slate-200">{t("crop.cropVideo")}</span>

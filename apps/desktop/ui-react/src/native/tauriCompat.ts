@@ -1,4 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { normalizeCaptureEvents } from "@/lib/motion/captureEvents";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { NativeCursorType } from "./contracts";
 
@@ -329,6 +330,7 @@ interface NativeDocument {
 
 interface NativeMouseEvent {
   type?: string;
+  visible?: boolean;
   x?: number;
   y?: number;
   t?: number;
@@ -380,7 +382,7 @@ function nativeDocumentToCursorSamples(document: NativeDocument | null | undefin
         timeMs: Number(event.t) * timeScale,
         cx: clamp01((Number(event.x) - captureX) / width),
         cy: clamp01((Number(event.y) - captureY) / height),
-        visible: true,
+        visible: event.visible !== false,
         cursorType,
         interactionType:
           event.type === "click_down" ? button : event.type === "click_up" ? "mouseup" : "move",
@@ -751,6 +753,12 @@ export function installTauriCompatBridge() {
             thumbnail: null,
             display_id: "screen:0",
             appIcon: null,
+            bounds: {
+              x: 0,
+              y: 0,
+              width: typeof window !== "undefined" ? window.screen?.width || 1920 : 1920,
+              height: typeof window !== "undefined" ? window.screen?.height || 1080 : 1080,
+            },
           },
         ];
       }
@@ -775,7 +783,8 @@ export function installTauriCompatBridge() {
         id: source.id.startsWith("window:") ? `window:${rawId}` : rawId,
         name: source.name,
         display_id: source.display_id ?? rawId,
-        ...(source.type === "region" ? { type: source.type, region: source.region, bounds: source.bounds } : {}),
+        ...(source.bounds ? { bounds: source.bounds } : {}),
+        ...(source.type === "region" ? { type: source.type, region: source.region } : {}),
       };
       localStorage.setItem("foom-selected-capture-source", JSON.stringify(stored));
 
@@ -803,10 +812,16 @@ export function installTauriCompatBridge() {
         }
       }
     },
-    isNativeWindowsCaptureAvailable: async () =>
-      tauriRuntime && getPlatform() === "win32"
-        ? ok({ available: true })
-        : ok({ available: false, reason: "browser-preview" }),
+    isNativeWindowsCaptureAvailable: async () => {
+      if (!tauriRuntime) return ok({ available: false, reason: "browser-preview" });
+      if (getPlatform() === "win32") return ok({ available: true });
+      try {
+        const capabilities = await invokeTauri<{ sourceKinds: string[] }>("get_capture_capabilities");
+        return ok({ available: capabilities.sourceKinds.length > 0, reason: capabilities.sourceKinds.length ? undefined : "unsupported-os" });
+      } catch (error) {
+        return ok({ available: false, reason: "unsupported-os", error: String(error) });
+      }
+    },
     startNativeWindowsRecording: async (request: NativeWindowsRecordingRequest) => {
       if (!tauriRuntime) {
         return unavailable("Native Windows recording requires the desktop shell.");
@@ -817,6 +832,15 @@ export function installTauriCompatBridge() {
         const normalizedSourceType = getCaptureSourceType(selectedSource);
         const isCustomArea = normalizedSourceId === "custom_area" || selectedSource?.type === "region";
         const region = selectedSource?.region;
+        let regionSource: NativeCaptureSource | undefined;
+        if (isCustomArea && region && getPlatform() !== "win32") {
+          const sources = await invokeTauri<NativeCaptureSource[]>("list_capture_sources");
+          regionSource = sources.find(source => source.kind === "monitor" &&
+            region.x >= Number(source.x) && region.y >= Number(source.y) &&
+            region.x + region.width <= Number(source.x) + Number(source.width) &&
+            region.y + region.height <= Number(source.y) + Number(source.height));
+          if (!regionSource) throw new Error("Select an area within one available display. This native backend cannot capture an area across displays.");
+        }
         if (isCustomArea && (
           !region ||
           ![region.x, region.y, region.width, region.height].every(Number.isSafeInteger) ||
@@ -833,7 +857,7 @@ export function installTauriCompatBridge() {
             : normalizedSourceType === "window"
               ? "window"
               : "screen",
-          source:
+          source: regionSource ?? (
             !isCustomArea && normalizedSourceId && normalizedSourceId !== "screen"
               ? {
                   kind: normalizedSourceType === "window" ? "window" : "monitor",
@@ -846,7 +870,7 @@ export function installTauriCompatBridge() {
                   scaleFactor: 1,
                   primary: true,
                 }
-              : undefined,
+              : undefined),
           region: isCustomArea ? region : undefined,
           systemAudioEnabled: Boolean(request?.audio?.system?.enabled),
           cursorEnabled: request?.cursor?.mode === "editable-overlay",
@@ -878,11 +902,13 @@ export function installTauriCompatBridge() {
         return unavailable("Native recording sidecars require the desktop shell.");
       }
       try {
-        await invokeTauri("append_recording_sidecar_chunk", {
-          kind,
-          bytes: arrayBufferToNumberArray(data),
-          timestampMs: Math.max(0, Math.round(timestampMs)),
-          sequence: Math.max(0, Math.round(sequence)),
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("append_recording_sidecar_chunk_binary", data, {
+          headers: {
+            "x-foom-sidecar-kind": kind,
+            "x-foom-timestamp-ms": String(Math.max(0, Math.round(timestampMs))),
+            "x-foom-sequence": String(Math.max(0, Math.round(sequence))),
+          },
         });
         return ok();
       } catch (error) {
@@ -1115,7 +1141,7 @@ export function installTauriCompatBridge() {
     switchToEditor: async () => {
       if (tauriRuntime) {
         try {
-          const { emit } = await import("@tauri-apps/api/event");
+          const { emitTo } = await import("@tauri-apps/api/event");
           const rawSession = localStorage.getItem(currentRecordingSessionKey);
           const videoPath = localStorage.getItem(currentVideoPathKey);
           const projectRaw = localStorage.getItem(currentProjectFileKey);
@@ -1130,16 +1156,11 @@ export function installTauriCompatBridge() {
           localStorage.setItem("foom-navigation-payload", JSON.stringify(payload));
           localStorage.setItem(editorRouteIntentKey, String(Date.now()));
 
-          await emit("navigate-to-editor", payload);
+          // Only the main window owns the editor. Keep the recorder mounted for
+          // the next take, and deliver once so an open editor doesn't reload twice.
+          await emitTo("main", "navigate-to-editor", payload);
 
           await invokeTauri("switch_to_main_window");
-
-          window.location.hash = "/video-editor";
-
-          await new Promise((resolve) => setTimeout(resolve, 25));
-
-          await emit("navigate-to-editor", payload);
-          window.location.hash = "/video-editor";
         } catch (error) {
           console.error("Error switching to editor:", error);
           return { success: false, error: String(error) };
@@ -1374,7 +1395,7 @@ export function installTauriCompatBridge() {
         targetPath.replace(/^browser-download:\/\//, "") || `export-${Date.now()}.mp4`;
       const extension = fileName.split(".").pop()?.toLowerCase();
       const mimeType =
-        extension === "gif" ? "image/gif" : extension === "webm" ? "video/webm" : "video/mp4";
+        extension === "srt" ? "application/x-subrip;charset=utf-8" : extension === "gif" ? "image/gif" : extension === "webm" ? "video/webm" : "video/mp4";
       downloadBrowserFile(data, fileName, mimeType);
       return ok({ path: fileName });
     },
@@ -1450,6 +1471,21 @@ export function installTauriCompatBridge() {
     hudOverlayShow: async () => {
       if (tauriRuntime) {
         await invokeTauri("show_recording_overlay");
+      }
+      return ok();
+    },
+    recordingCountdownShow: async (
+      value: number,
+      bounds?: { x: number; y: number; width: number; height: number },
+    ) => {
+      if (tauriRuntime) {
+        await invokeTauri("show_recording_countdown", { value, bounds });
+      }
+      return ok();
+    },
+    recordingCountdownHide: async () => {
+      if (tauriRuntime) {
+        await invokeTauri("hide_recording_countdown");
       }
       return ok();
     },
@@ -1759,6 +1795,20 @@ export function installTauriCompatBridge() {
                   provider: "none",
                   samples,
                   assets: [],
+                  ...(document && Array.isArray(document.events) && Number(document.duration) > 0
+                    ? {
+                        motion: {
+                          version: 1,
+                          events: normalizeCaptureEvents(document.events, {
+                            x: document.captureX ?? 0,
+                            y: document.captureY ?? 0,
+                            width: document.width ?? 0,
+                            height: document.height ?? 0,
+                            durationMs: Number(document.duration),
+                          }),
+                        },
+                      }
+                    : {}),
                 }
               : samples.map(({ visible: _visible, ...sample }) => sample),
           meta,

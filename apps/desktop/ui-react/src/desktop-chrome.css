@@ -1,0 +1,201 @@
+/* Shared desktop layout and states. Project canvas styles remain independent. */
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: var(--font-size-base);
+  line-height: 1.5;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+button,
+a,
+input,
+select,
+textarea,
+[role="slider"],
+[role="tab"] {
+  -webkit-tap-highlight-color: transparent;
+}
+:is(button, a, input, select, textarea, [role="slider"], [role="tab"]):focus-visible {
+  outline: 2px solid var(--color-primary-300);
+  outline-offset: 3px;
+}
+::selection {
+  background: var(--color-primary-700);
+  color: var(--text-strong);
+}
+
+.foom-editor,
+.settings-studio {
+  font-family: var(--font-sans);
+  font-size: var(--font-size-base);
+}
+.settings-studio .settings-sidebar {
+  width: 224px;
+  background: var(--surface-base);
+}
+.settings-studio .settings-topbar {
+  height: 64px;
+  padding-inline: var(--spacing-9);
+  background: var(--surface-base);
+}
+.settings-studio .settings-content h2 {
+  font-size: var(--font-size-4xl);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.02em;
+  line-height: 1.35;
+}
+.studio-recorder button > svg {
+  flex-shrink: 0;
+  stroke-width: 1.8;
+}
+
+.foom-editor.editor-app-shell {
+  background: var(--surface-base);
+}
+.foom-editor .studio-topbar,
+.foom-editor .editor-topbar {
+  background: var(--surface-base);
+  border-color: var(--line-subtle);
+  box-shadow: none;
+}
+.foom-editor .editor-workspace {
+  padding: var(--spacing-2);
+}
+.foom-editor .editor-main-deck,
+.foom-editor .editor-timeline-panel {
+  background: var(--surface-panel);
+  border-color: var(--line-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+.foom-editor .editor-preview-panel {
+  background: var(--surface-base);
+}
+.foom-editor .studio-inspector-tabs {
+  background: var(--surface-base);
+}
+.foom-editor .studio-inspector-tabs > button[aria-pressed="true"] {
+  background: var(--surface-raised);
+  border-color: var(--line-strong);
+  color: var(--text-strong);
+}
+.foom-editor .studio-inspector-content {
+  background: var(--surface-panel);
+  border-color: var(--line-subtle);
+  border-radius: var(--radius-lg);
+  padding: var(--spacing-4);
+}
+.foom-editor .studio-export-button {
+  background: var(--color-primary-100);
+  color: var(--surface-base);
+}
+.foom-editor .studio-inspector-tab-label {
+  font-size: var(--font-size-xs);
+}
+.foom-editor .foom-inspector-card,
+.foom-editor .editor-control-surface {
+  background: var(--surface-raised);
+  border-color: var(--line-subtle);
+  box-shadow: none;
+}
+.foom-editor .studio-preview-heading > span {
+  background: var(--surface-panel);
+  border-color: var(--line-subtle);
+  color: var(--text-body);
+}
+.settings-studio {
+  --settings-bg: var(--surface-base);
+  --settings-panel: var(--surface-panel);
+  --settings-raised: var(--surface-raised);
+  --settings-border: var(--line-subtle);
+  --settings-text: var(--text-strong);
+  --settings-muted: var(--text-muted);
+  --settings-accent: var(--color-primary-100);
+  --settings-teal: var(--text-body);
+}
+.settings-studio .settings-main {
+  background: var(--surface-base);
+}
+.settings-studio .settings-content > .space-y-6 > .rounded-xl {
+  border-radius: var(--radius-lg);
+  padding: var(--spacing-6);
+  box-shadow: var(--shadow-sm);
+}
+.settings-studio .settings-error {
+  color: var(--color-error);
+  border-color: var(--color-error);
+  background: var(--surface-panel);
+}
+
+/* Portals live outside the route roots and need their own surface contract. */
+[role="dialog"],
+[role="alertdialog"],
+[role="menu"],
+[role="listbox"],
+[data-radix-popper-content-wrapper] > div,
+.studio-export-popover {
+  font-family: var(--font-sans);
+  color: var(--text-strong);
+  background: var(--surface-raised);
+  border-color: var(--line-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xl);
+}
+[role="dialog"] h2,
+[role="alertdialog"] h2 {
+  font-size: var(--font-size-3xl);
+  letter-spacing: -0.01em;
+}
+[role="menuitem"][data-highlighted],
+[role="option"][data-highlighted] {
+  background: var(--surface-hover);
+  color: var(--text-strong);
+}
+.studio-recorder [data-tray-layout] {
+  background: #191a1ded;
+  border-color: #ffffff25;
+  border-radius: 18px;
+  box-shadow: 0 12px 32px #0008, inset 0 1px #ffffff0d;
+}
+.studio-recorder [data-testid="launch-record-button"] {
+  background: var(--color-primary-100);
+  color: var(--surface-base);
+  box-shadow: var(--shadow-sm);
+}
+.studio-recorder [data-testid="launch-record-button"][data-recording="true"] {
+  background: var(--color-error);
+  border-color: var(--color-error);
+  color: var(--surface-base);
+}
+.studio-recorder [data-testid="launch-record-button"][data-recording="true"] svg {
+  color: var(--surface-base);
+}
+
+@media (max-width: 900px) {
+  .settings-studio .settings-sidebar {
+    width: 210px;
+  }
+}
+@media (max-width: 650px) {
+  .settings-studio .settings-sidebar {
+    width: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .settings-studio *,
+  .studio-recorder *,
+  [role="dialog"] * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

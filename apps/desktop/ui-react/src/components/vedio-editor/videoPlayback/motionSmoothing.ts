@@ -139,11 +139,13 @@ export function getCursorSpringConfig(smoothingFactor: number): SpringConfig {
 }
 
 export function getZoomSpringConfig(): SpringConfig {
+	// Critically damped spring (omega ~= 6.5 rad/s, zeta ~= 1.0, mass = 1.0)
+	// matched to reference exports: fast immediate launch, silky settle, zero overshoot.
 	return {
-		stiffness: 320,
-		damping: 40,
-		mass: 0.92,
+		stiffness: 42,
+		damping: 13,
+		mass: 1.0,
 		restDelta: 0.0005,
-		restSpeed: 0.015,
+		restSpeed: 0.01,
 	};
 }

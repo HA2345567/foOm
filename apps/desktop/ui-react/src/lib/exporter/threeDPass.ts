@@ -28,8 +28,14 @@ precision highp float;
 in vec2 vUV;
 out vec4 fragColor;
 uniform sampler2D uTex;
+uniform float uReflectionFade;
 void main() {
-	fragColor = texture(uTex, vUV);
+	vec4 c = texture(uTex, vUV);
+	if (uReflectionFade > 0.0) {
+		float fade = pow(clamp(1.0 - vUV.y, 0.0, 1.0), 1.8) * uReflectionFade;
+		c *= fade;
+	}
+	fragColor = c;
 }
 `;
 
@@ -117,6 +123,25 @@ export function buildMvpMatrix(rot: Rotation3D, w: number, h: number): Float32Ar
 	return multiplyMat4(proj, multiplyMat4(view, rotScaled));
 }
 
+export function buildReflectionMvpMatrix(rot: Rotation3D, w: number, h: number): Float32Array {
+	const rx = rotationXMat(deg2rad(rot.rotationX));
+	const ry = rotationYMat(deg2rad(rot.rotationY));
+	const rz = rotationZMat(deg2rad(rot.rotationZ));
+	const rotMat = multiplyMat4(rz, multiplyMat4(ry, rx));
+
+	const perspective = rotation3DPerspective(w, h);
+	const containScale = computeRotation3DContainScale(rot, w, h, perspective);
+	const flipY = new Float32Array([1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+	const dropDown = translationMat(0, h * 0.96, 0);
+	const model = multiplyMat4(rotMat, multiplyMat4(scaleMat(containScale), multiplyMat4(dropDown, flipY)));
+
+	const d = perspective;
+	const fovY = 2 * Math.atan2(h / 2, d);
+	const proj = perspectiveMat(fovY, w / h, 0.1, d * 4 + Math.max(w, h));
+	const view = translationMat(0, 0, -d);
+	return multiplyMat4(proj, multiplyMat4(view, model));
+}
+
 function compileShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
 	const shader = gl.createShader(type);
 	if (!shader) throw new Error("Failed to create shader");
@@ -149,7 +174,11 @@ function createProgram(gl: WebGL2RenderingContext): WebGLProgram {
 }
 
 export interface ThreeDPass {
-	apply(srcCanvas: HTMLCanvasElement | OffscreenCanvas, rot: Rotation3D): HTMLCanvasElement;
+	apply(
+		srcCanvas: HTMLCanvasElement | OffscreenCanvas,
+		rot: Rotation3D,
+		reflectionIntensity?: number,
+	): HTMLCanvasElement;
 	/** Read the last apply() result as ImageData-ready pixels, for platforms where drawImage(webglCanvas) is unreliable. */
 	readPixels(): Uint8ClampedArray;
 	resize(width: number, height: number): void;
@@ -172,6 +201,7 @@ export function createThreeDPass(width: number, height: number): ThreeDPass {
 	const uMvp = gl.getUniformLocation(program, "uMvp");
 	const uSize = gl.getUniformLocation(program, "uSize");
 	const uTex = gl.getUniformLocation(program, "uTex");
+	const uReflectionFade = gl.getUniformLocation(program, "uReflectionFade");
 
 	const vao = gl.createVertexArray();
 	gl.bindVertexArray(vao);
@@ -245,12 +275,15 @@ export function createThreeDPass(width: number, height: number): ThreeDPass {
 	const apply = (
 		srcCanvas: HTMLCanvasElement | OffscreenCanvas,
 		rot: Rotation3D,
+		reflectionIntensity = 0,
 	): HTMLCanvasElement => {
 		gl.viewport(0, 0, currentSize.width, currentSize.height);
 		gl.clearColor(0, 0, 0, 0);
 		gl.clear(gl.COLOR_BUFFER_BIT);
 		gl.useProgram(program);
 		gl.bindVertexArray(vao);
+		gl.enable(gl.BLEND);
+		gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
 		gl.activeTexture(gl.TEXTURE0);
 		gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -269,15 +302,21 @@ export function createThreeDPass(width: number, height: number): ThreeDPass {
 			srcCanvas as TexImageSource,
 		);
 
-		const mvp = isRotation3DIdentity(rot)
-			? buildMvpMatrix(
-					{ rotationX: 0, rotationY: 0, rotationZ: 0 },
-					currentSize.width,
-					currentSize.height,
-				)
-			: buildMvpMatrix(rot, currentSize.width, currentSize.height);
-		gl.uniformMatrix4fv(uMvp, false, mvp);
+		const effectiveRot = isRotation3DIdentity(rot)
+			? { rotationX: 0, rotationY: 0, rotationZ: 0 }
+			: rot;
 		gl.uniform2f(uSize, currentSize.width, currentSize.height);
+
+		if (reflectionIntensity > 0.01) {
+			const reflMvp = buildReflectionMvpMatrix(effectiveRot, currentSize.width, currentSize.height);
+			gl.uniformMatrix4fv(uMvp, false, reflMvp);
+			gl.uniform1f(uReflectionFade, Math.min(1, Math.max(0, reflectionIntensity)) * 0.45);
+			gl.drawArrays(gl.TRIANGLES, 0, 6);
+		}
+
+		const mvp = buildMvpMatrix(effectiveRot, currentSize.width, currentSize.height);
+		gl.uniformMatrix4fv(uMvp, false, mvp);
+		gl.uniform1f(uReflectionFade, 0.0);
 
 		gl.drawArrays(gl.TRIANGLES, 0, 6);
 		return canvas;

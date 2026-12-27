@@ -1,4 +1,4 @@
-import { Keyboard, RotateCcw } from "lucide-react";
+import { Keyboard, RotateCcw } from "@/components/icons/MacIcons";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -126,7 +126,7 @@ export function ShortcutsConfigDialog() {
         if (!open) handleClose();
       }}
     >
-      <DialogContent className="bg-[#09090b] border-white/10 text-white max-w-[420px] max-h-[85vh] flex flex-col">
+      <DialogContent className="bg-[var(--bg-surface,#151515)] border-[var(--border-subtle,rgba(255,255,255,0.1))] text-[var(--text-primary,#f5f5f5)] max-w-[420px] max-h-[85vh] flex flex-col">
         <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2 text-sm">
             <Keyboard className="w-4 h-4 text-white/80" />
@@ -234,7 +234,7 @@ export function ShortcutsConfigDialog() {
             </Button>
             <Button
               size="sm"
-              className="bg-[#ededed] hover:bg-white text-[#0a0a0b]"
+              className="bg-[var(--text-primary,#f5f5f5)] hover:bg-white text-[var(--bg-canvas,#0d0d0d)]"
               onClick={handleSave}
             >
               {tc("actions.save")}

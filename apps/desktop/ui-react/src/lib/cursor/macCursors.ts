@@ -200,6 +200,25 @@ const MAC_SYSTEM_CURSOR_OPTIONS = [
 	{ id: "mac-split-vertical", label: "Split vertically", asset: centeredCursor(split_verticalUrl) },
 ];
 
+const svgDataUrl = (svg: string) =>
+	`data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+
+const DOT_CURSOR_URL = svgDataUrl(
+	`<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><circle cx="16" cy="16" r="9" fill="#ffffff" fill-opacity="0.92" stroke="#18181b" stroke-width="2.5"/></svg>`,
+);
+
+const RING_CURSOR_URL = svgDataUrl(
+	`<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><circle cx="16" cy="16" r="11" fill="none" stroke="#ffffff" stroke-width="2.5"/><circle cx="16" cy="16" r="11" fill="none" stroke="#18181b" stroke-width="1"/><circle cx="16" cy="16" r="3" fill="#ffffff" stroke="#18181b" stroke-width="1.2"/></svg>`,
+);
+
+const DARK_ARROW_URL = svgDataUrl(
+	`<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><path d="M6 3L6 25L11.5 19.5L15.5 27.5L18.8 25.8L14.8 18L22.5 18Z" fill="#18181b" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/></svg>`,
+);
+
+const WIN11_ARROW_URL = svgDataUrl(
+	`<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><path d="M7 3.5C7 2.8 7.8 2.4 8.4 2.9L23.2 15.6C23.8 16.1 23.4 17.2 22.6 17.2H15.2L19.1 25.4C19.4 26 19.1 26.8 18.5 27.1L16.3 28.1C15.7 28.4 14.9 28.1 14.6 27.5L10.8 19.2L7.9 22.1C7.4 22.6 6.5 22.2 6.5 21.5V3.5Z" fill="#ffffff" stroke="#18181b" stroke-width="1.8" stroke-linejoin="round"/></svg>`,
+);
+
 /** User-selectable macOS-shaped arrow looks. Other interaction states (text, hand,
  * resize, etc.) continue to use the matching captured macOS cursor automatically. */
 export const MAC_ARROW_OPTIONS = [
@@ -213,6 +232,10 @@ export const MAC_ARROW_OPTIONS = [
 	{ id: "mac-arrow-figma", label: "Figma", asset: macArrowCursor(arrowFigmaUrl) },
 	{ id: "mac-arrow-graphite", label: "Graphite", asset: macArrowCursor(arrowGraphiteUrl) },
 	{ id: "mac-arrow-solar", label: "Solar", asset: macArrowCursor(arrowSolarUrl) },
+	{ id: "mac-arrow-dark", label: "Dark", asset: macArrowCursor(DARK_ARROW_URL) },
+	{ id: "mac-arrow-win11", label: "Win 11", asset: macArrowCursor(WIN11_ARROW_URL) },
+	{ id: "mac-dot", label: "Dot", asset: centeredCursor(DOT_CURSOR_URL) },
+	{ id: "mac-ring", label: "Ring", asset: centeredCursor(RING_CURSOR_URL) },
 ];
 
 export const MAC_CURSOR_OPTIONS = [

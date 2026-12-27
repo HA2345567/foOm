@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, Monitor, AppWindow, Scan } from "lucide-react";
+import { Check, Monitor, AppWindow, Scan } from "@/components/icons/MacIcons";
 import { useScopedT } from "@/contexts/I18nContext";
 import { Button } from "../ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
@@ -23,6 +23,8 @@ export function SourceSelector() {
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [editingRegion, setEditingRegion] = useState(false);
+  const [directRegionMode, setDirectRegionMode] = useState(false);
+  const [initialTab, setInitialTab] = useState<"screens" | "windows" | null>(null);
 
   const fetchSources = useCallback(async () => {
     setLoading(true);
@@ -33,19 +35,43 @@ export function SourceSelector() {
         thumbnailSize: { width: 320, height: 180 },
         fetchWindowIcons: true,
       });
-      setSources(
-        rawSources.map((source) => ({
-          id: source.id,
-          name:
-            source.id.startsWith("window:") && source.name.includes(" — ")
-              ? source.name.split(" — ")[1] || source.name
-              : source.name,
-          thumbnail: source.thumbnail,
-          display_id: source.display_id,
-          appIcon: source.appIcon,
-          bounds: source.bounds,
-        })),
-      );
+      const mappedSources = rawSources.map((source) => ({
+        id: source.id,
+        name:
+          source.id.startsWith("window:") && source.name.includes(" — ")
+            ? source.name.split(" — ")[1] || source.name
+            : source.name,
+        thumbnail: source.thumbnail,
+        display_id: source.display_id,
+        appIcon: source.appIcon,
+        bounds: source.bounds,
+      }));
+      setSources(mappedSources);
+
+      const requestedMode = localStorage.getItem("foom-source-selector-mode");
+      if (requestedMode === "region") {
+        localStorage.removeItem("foom-source-selector-mode");
+        const firstRegionScreen = mappedSources.find(
+          (source) =>
+            source.id.startsWith("screen:") &&
+            source.bounds &&
+            Object.values(source.bounds).every(Number.isFinite) &&
+            source.bounds.width > 0 &&
+            source.bounds.height > 0,
+        );
+        if (firstRegionScreen) {
+          setSelectedSource(firstRegionScreen);
+          setDirectRegionMode(true);
+          setEditingRegion(true);
+          return;
+        }
+      } else if (requestedMode === "window" || requestedMode === "screen") {
+        localStorage.removeItem("foom-source-selector-mode");
+        setInitialTab(requestedMode === "window" ? "windows" : "screens");
+        setDirectRegionMode(false);
+        setEditingRegion(false);
+      }
+
       setSelectedSource((current) =>
         current && rawSources.some((source) => source.id === current.id) ? current : null,
       );
@@ -62,6 +88,40 @@ export function SourceSelector() {
   useEffect(() => {
     void fetchSources();
   }, [fetchSources]);
+
+  useEffect(() => {
+    const syncRequestedMode = () => {
+      const requestedMode = localStorage.getItem("foom-source-selector-mode");
+      if (!requestedMode) return;
+      if (requestedMode === "region" && sources.length > 0) {
+        localStorage.removeItem("foom-source-selector-mode");
+        const firstRegionScreen = sources.find(
+          (source) =>
+            source.id.startsWith("screen:") &&
+            source.bounds &&
+            Object.values(source.bounds).every(Number.isFinite) &&
+            source.bounds.width > 0 &&
+            source.bounds.height > 0,
+        );
+        if (firstRegionScreen) {
+          setSelectedSource(firstRegionScreen);
+          setDirectRegionMode(true);
+          setEditingRegion(true);
+        }
+      } else if (requestedMode === "window" || requestedMode === "screen") {
+        localStorage.removeItem("foom-source-selector-mode");
+        setInitialTab(requestedMode === "window" ? "windows" : "screens");
+        setDirectRegionMode(false);
+        setEditingRegion(false);
+      }
+    };
+    window.addEventListener("focus", syncRequestedMode);
+    window.addEventListener("storage", syncRequestedMode);
+    return () => {
+      window.removeEventListener("focus", syncRequestedMode);
+      window.removeEventListener("storage", syncRequestedMode);
+    };
+  }, [sources]);
 
   const screenSources = sources.filter((s) => s.id.startsWith("screen:"));
   const windowSources = sources.filter((s) => s.id.startsWith("window:"));
@@ -131,7 +191,15 @@ export function SourceSelector() {
   if (editingRegion && selectedSource?.bounds) {
     return <div className={`min-h-screen ${styles.glassContainer}`}><RegionPicker
       bounds={selectedSource.bounds} name={selectedSource.name}
-      onCancel={() => setEditingRegion(false)}
+      onCancel={() => {
+        if (directRegionMode) {
+          setDirectRegionMode(false);
+          setEditingRegion(false);
+          void handleCancel();
+          return;
+        }
+        setEditingRegion(false);
+      }}
       onConfirm={region => window.electronAPI.selectSource({
         ...selectedSource, id: "custom_area", type: "region", region,
         name: `${selectedSource.name} · ${region.width} × ${region.height} region`,
@@ -185,7 +253,7 @@ export function SourceSelector() {
       <header className="px-4 pt-4 pb-1 flex items-center gap-3"><span className="grid place-items-center rounded-lg w-9 h-9 bg-[#eeeeee]/10 text-[#eeeeee]"><Scan size={20}/></span><div><h1 className="text-sm font-semibold tracking-normal">Choose what to capture</h1><p className="text-[11px] text-[#a3a3a3] mt-1">Your screen. Your boundaries.</p></div></header>
       <div className="flex-1 flex flex-col w-full px-3.5 pt-3.5">
         <Tabs
-          defaultValue={screenSources.length === 0 ? "windows" : "screens"}
+          defaultValue={initialTab ?? (screenSources.length === 0 ? "windows" : "screens")}
           className="flex-1 flex flex-col"
         >
           <TabsList className="mb-3 grid h-8 grid-cols-2 rounded-xl border border-white/[0.06] bg-white/[0.04] p-0.5">

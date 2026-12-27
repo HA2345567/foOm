@@ -24,7 +24,7 @@ import {
   HelpCircle,
   Check,
   SlidersHorizontal,
-} from "lucide-react";
+} from "@/components/icons/MacIcons";
 import {
   DEFAULT_SHORTCUTS,
   FIXED_SHORTCUTS,
@@ -59,6 +59,11 @@ function SettingsRoute() {
   const [defaultWebcam, setDefaultWebcam] = useState(false);
   const [defaultCursorMode, setDefaultCursorMode] = useState("editable-overlay");
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [mcpStatus, setMcpStatus] = useState<{ enabled: boolean; endpoint: string | null }>({
+    enabled: false,
+    endpoint: null,
+  });
+  const [mcpBusy, setMcpBusy] = useState(false);
 
   useEffect(() => {
     // Load General settings from localStorage
@@ -72,6 +77,12 @@ function SettingsRoute() {
     } catch (e) {
       console.error("Failed to load general settings", e);
       setSaveError("Saved preferences could not be loaded. Your recording defaults are shown below.");
+    }
+    if ("__TAURI_INTERNALS__" in window) {
+      void import("@tauri-apps/api/core")
+        .then(({ invoke }) => invoke<{ enabled: boolean; endpoint: string | null }>("get_mcp_server_status"))
+        .then((status) => setMcpStatus(status))
+        .catch(() => {});
     }
   }, []);
 
@@ -308,7 +319,18 @@ function SettingsRoute() {
             >
               <ChevronLeft size={16} />
             </button>
-            <div><span className="settings-wordmark">foOom<span>●</span></span><p className="settings-brand-caption">Your recording studio</p></div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <img
+                  src="/app-icon.png"
+                  className="h-7 w-7 shrink-0 rounded-lg object-contain"
+                  alt=""
+                  aria-hidden="true"
+                />
+                <span className="settings-wordmark">foOm</span>
+              </div>
+              <p className="settings-brand-caption">Your recording studio</p>
+            </div>
           </div>
 
           {/* Navigation tabs */}
@@ -356,7 +378,7 @@ function SettingsRoute() {
         {/* Version footer */}
         <div className="settings-sidebar-footer">
           <span className="settings-status-dot" /> Local by default
-          <p>foOom · v0.2.0 beta</p>
+          <p>foOm · v0.2.0 beta</p>
         </div>
       </aside>
 
@@ -376,7 +398,7 @@ function SettingsRoute() {
                 </p>
               </div>
 
-              <div className="bg-[#101015]/60 border border-white/5 rounded-2xl p-6 space-y-6">
+              <div className="bg-[#101015]/60 border border-white/5 rounded-xl p-6 space-y-6">
                 {/* Mic Switch */}
                 <div className="flex items-center justify-between pb-6 border-b border-white/5">
                   <div className="space-y-1 pr-4">
@@ -466,6 +488,51 @@ function SettingsRoute() {
                     </SelectContent>
                   </Select>
                 </div>
+
+                {/* Local MCP Server (Opt-in) */}
+                <div className="flex items-center justify-between pt-6 border-t border-white/5">
+                  <div className="space-y-1 pr-4">
+                    <div className="text-sm font-semibold text-white">Local MCP Server (Opt-in)</div>
+                    <p className="text-xs text-zinc-400">
+                      Expose validated local project and recording tools over loopback-only HTTP
+                      (127.0.0.1). Off by default.
+                    </p>
+                    {mcpStatus.enabled && mcpStatus.endpoint && (
+                      <p className="text-[11px] font-mono text-emerald-400">
+                        Listening at {mcpStatus.endpoint}
+                      </p>
+                    )}
+                  </div>
+                  <Switch
+                    aria-label="Enable local MCP server"
+                    disabled={mcpBusy}
+                    checked={mcpStatus.enabled}
+                    onCheckedChange={async (checked) => {
+                      if (!("__TAURI_INTERNALS__" in window)) {
+                        toast.info("Local MCP server is available in the desktop app.");
+                        return;
+                      }
+                      setMcpBusy(true);
+                      try {
+                        const { invoke } = await import("@tauri-apps/api/core");
+                        const next = await invoke<{ enabled: boolean; endpoint: string | null }>(
+                          "set_mcp_server_enabled",
+                          { enabled: checked },
+                        );
+                        setMcpStatus(next);
+                        toast.success(
+                          next.enabled
+                            ? `Local MCP server enabled (${next.endpoint ?? "127.0.0.1"})`
+                            : "Local MCP server stopped",
+                        );
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setMcpBusy(false);
+                      }
+                    }}
+                  />
+                </div>
               </div>
             </div>
           )}
@@ -481,7 +548,7 @@ function SettingsRoute() {
                 </p>
               </div>
 
-              <div className="bg-[#101015]/60 border border-white/5 rounded-2xl p-6 space-y-6">
+              <div className="bg-[#101015]/60 border border-white/5 rounded-xl p-6 space-y-6">
                 {/* Configurable shortcuts list */}
                 <div className="space-y-1">
                   <h3 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-3">
@@ -647,16 +714,16 @@ function SettingsRoute() {
                 </p>
               </div>
 
-              <div className="bg-[#101015]/60 border border-white/5 rounded-2xl p-8 space-y-6 text-center flex flex-col items-center">
+              <div className="bg-[#101015]/60 border border-white/5 rounded-xl p-8 space-y-6 text-center flex flex-col items-center">
                 <img
                   src="/app-icon.png"
                   alt=""
                   aria-hidden="true"
-                  className="w-16 h-16 rounded-2xl mb-2 shadow-lg"
+                  className="w-16 h-16 rounded-xl mb-2 shadow-lg"
                 />
 
                 <div className="space-y-1">
-                  <h3 className="text-lg font-bold text-white">foOom Studio</h3>
+                  <h3 className="text-lg font-bold text-white">foOm Studio</h3>
                   <p className="text-xs text-zinc-500">Version 0.2.0 · Desktop beta</p>
                 </div>
 
@@ -672,7 +739,7 @@ function SettingsRoute() {
                 </div>
 
                 <p className="text-xs text-zinc-500 max-w-md">
-                  Copyright 2026 Harsh Bhardwaj. Licensed under the MIT License. foOom automatically applies
+                  Copyright 2026 Harsh Bhardwaj. Licensed under the MIT License. foOm automatically applies
                   smart zoom, focus, and cinematic overlays to screen recordings.
                 </p>
               </div>

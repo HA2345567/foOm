@@ -1,4 +1,4 @@
-import { Save, Trash2 } from "lucide-react";
+import { Save, Trash2 } from "@/components/icons/MacIcons";
 import {
   Dialog,
   DialogContent,
@@ -27,7 +27,7 @@ export function UnsavedChangesDialog({
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onCancel()}>
-      <DialogContent className="bg-[#09090b] border-white/10 rounded-2xl max-w-sm p-6 gap-0">
+      <DialogContent className="bg-[#09090b] border-white/10 rounded-xl max-w-sm p-6 gap-0">
         <DialogHeader className="mb-5">
           <div className="flex items-center gap-3">
             <img

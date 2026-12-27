@@ -6,6 +6,7 @@ import {
 	Mp4OutputFormat,
 	Output,
 } from "mediabunny";
+import { ArrayBufferTarget, Muxer as WebMMuxer } from "webm-muxer";
 import type { ExportConfig } from "./types";
 
 export type ExportAudioMuxerCodec = "aac" | "opus";
@@ -14,6 +15,8 @@ export class VideoMuxer {
 	private output: Output | null = null;
 	private videoSource: EncodedVideoPacketSource | null = null;
 	private audioSource: EncodedAudioPacketSource | null = null;
+	private webmMuxer: WebMMuxer<ArrayBufferTarget> | null = null;
+	private webmTarget: ArrayBufferTarget | null = null;
 	private hasAudio: boolean;
 	private target: BufferTarget | null = null;
 	private config: ExportConfig;
@@ -26,6 +29,29 @@ export class VideoMuxer {
 	}
 
 	async initialize(): Promise<void> {
+		if (this.config.format === "webm") {
+			this.webmTarget = new ArrayBufferTarget();
+			this.webmMuxer = new WebMMuxer({
+				target: this.webmTarget,
+				video: {
+					codec: "V_VP9",
+					width: this.config.width,
+					height: this.config.height,
+					frameRate: this.config.frameRate,
+				},
+				...(this.hasAudio
+					? {
+							audio: {
+								codec: "A_OPUS",
+								numberOfChannels: 2,
+								sampleRate: 48000,
+							},
+						}
+					: {}),
+			});
+			return;
+		}
+
 		this.target = new BufferTarget();
 
 		this.output = new Output({
@@ -50,6 +76,10 @@ export class VideoMuxer {
 	}
 
 	async addVideoChunk(chunk: EncodedVideoChunk, meta?: EncodedVideoChunkMetadata): Promise<void> {
+		if (this.webmMuxer) {
+			this.webmMuxer.addVideoChunk(chunk, meta);
+			return;
+		}
 		if (!this.videoSource) {
 			throw new Error("Muxer not initialized");
 		}
@@ -60,6 +90,10 @@ export class VideoMuxer {
 	}
 
 	async addAudioChunk(chunk: EncodedAudioChunk, meta?: EncodedAudioChunkMetadata): Promise<void> {
+		if (this.webmMuxer) {
+			this.webmMuxer.addAudioChunk(chunk, meta);
+			return;
+		}
 		if (!this.audioSource) {
 			throw new Error("Audio not configured for this muxer");
 		}
@@ -70,6 +104,10 @@ export class VideoMuxer {
 	}
 
 	async finalize(): Promise<Blob> {
+		if (this.webmMuxer && this.webmTarget) {
+			this.webmMuxer.finalize();
+			return new Blob([this.webmTarget.buffer], { type: "video/webm" });
+		}
 		if (!this.output || !this.target) {
 			throw new Error("Muxer not initialized");
 		}

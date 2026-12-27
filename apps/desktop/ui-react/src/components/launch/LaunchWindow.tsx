@@ -1,11 +1,6 @@
 import {
   ChevronDown,
-  Clapperboard,
   AppWindow,
-  ArrowDown,
-  ArrowLeft,
-  ArrowRight,
-  ArrowUp,
   GripVertical,
   Monitor,
   Volume2,
@@ -19,32 +14,38 @@ import {
   Play,
   Square,
   RefreshCw,
+  Loader2,
   XCircle,
   Circle,
   FileVideo,
   FolderOpen,
-  Minus,
   X,
-} from "lucide-react";
+} from "../icons/MacIcons";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useScopedT } from "@/contexts/I18nContext";
 import { loadUserPreferences, saveUserPreferences } from "@/lib/userPreferences";
 import { nativeBridgeClient } from "@/native";
+import { withNativeCommandTimeout } from "@/native/commandTimeout";
 import { useAudioLevelMeter } from "../../hooks/useAudioLevelMeter";
 import { useCameraDevices } from "../../hooks/useCameraDevices";
 import { useMicrophoneDevices } from "../../hooks/useMicrophoneDevices";
 import { useScreenRecorder } from "../../hooks/useScreenRecorder";
-import { requestCameraAccess } from "../../lib/requestCameraAccess";
 import { formatTimePadded } from "../../utils/timeUtils";
 import { toast } from "sonner";
 import { AudioLevelMeter } from "../ui/audio-level-meter";
 import { Button } from "../ui/button";
 import { Tooltip } from "../ui/tooltip";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../ui/dialog";
+import { CaptureModeSelector } from "../recorder/CaptureModeSelector";
+import { RecordButton } from "../recorder/RecordButton";
+import { RecordingSettingsPopover } from "../recorder/RecordingSettingsPopover";
+import { ToolbarPositionPopover } from "../recorder/ToolbarPositionPopover";
+import { ToolbarSeparator } from "../recorder/ToolbarSeparator";
+import "../recorder/recorder-toolbar.css";
 import styles from "./LaunchWindow.module.css";
 import { openSourceSelectorWithPermissionRetry } from "./openSourceSelectorFlow";
 
-const ICON_SIZE = 20;
+const ICON_SIZE = 18;
 
 // Vertical tray gap (px): bar's 20px edge offset plus an 8px gap.
 const HUD_DEVICE_POPUP_GAP = 28;
@@ -54,7 +55,7 @@ const HUD_DEVICE_POPUP_HORIZONTAL_BOTTOM = 68;
 type TrayLayout = "top" | "right" | "bottom" | "left";
 
 const ICON_CONFIG = {
-  drag: { icon: GripVertical, size: ICON_SIZE },
+  drag: { icon: GripVertical, size: 16 },
   monitor: { icon: Monitor, size: ICON_SIZE },
   volumeOn: { icon: Volume2, size: ICON_SIZE },
   volumeOff: { icon: VolumeX, size: ICON_SIZE },
@@ -71,8 +72,7 @@ const ICON_CONFIG = {
   record: { icon: Circle, size: ICON_SIZE },
   videoFile: { icon: FileVideo, size: ICON_SIZE },
   folder: { icon: FolderOpen, size: ICON_SIZE },
-  minimize: { icon: Minus, size: ICON_SIZE },
-  close: { icon: X, size: ICON_SIZE },
+  close: { icon: X, size: 16 },
 } as const;
 
 type IconName = keyof typeof ICON_CONFIG;
@@ -83,18 +83,6 @@ function getIcon(name: IconName, className?: string) {
   return <Icon size={size} className={className} />;
 }
 
-const hudGroupClasses =
-  "flex items-center gap-0.5 rounded-xl border border-white/[0.07] bg-white/[0.045] transition-colors duration-150 hover:bg-white/[0.075]";
-
-const hudIconBtnClasses =
-  "flex h-8 w-8 items-center justify-center rounded-lg transition-all duration-150 cursor-pointer text-white hover:bg-white/10 active:scale-95";
-
-const hudAuxIconBtnClasses =
-  "flex h-7 w-7 items-center justify-center rounded-lg transition-colors duration-150 text-white/55 hover:bg-white/10 disabled:opacity-30 disabled:cursor-not-allowed";
-
-const windowBtnClasses =
-  "flex h-8 w-8 items-center justify-center rounded-lg transition-all duration-150 cursor-pointer opacity-50 hover:opacity-90 hover:bg-white/[0.08]";
-
 /** Launches the floating recording HUD and its recorder controls. */
 export function LaunchWindow() {
   const t = useScopedT("launch");
@@ -102,6 +90,7 @@ export function LaunchWindow() {
   const {
     recording,
     finalizing,
+    openingEditor,
     paused,
     elapsedSeconds,
     countdownValue,
@@ -124,6 +113,8 @@ export function LaunchWindow() {
     setWebcamDeviceName,
     cursorCaptureMode,
     setCursorCaptureMode,
+    shortcutOverlayEnabled,
+    setShortcutOverlayEnabled,
   } = useScreenRecorder();
   const recordingUiActive = recording || finalizing || countdownValue !== null;
   const toggleRecordingRef = useRef(toggleRecording);
@@ -166,7 +157,12 @@ export function LaunchWindow() {
       cancelled = true;
       unlisten.forEach((stopListening) => stopListening());
     };
-  }, []);
+  }, [
+    setCursorCaptureMode,
+    setMicrophoneEnabled,
+    setSystemAudioEnabled,
+    setWebcamEnabled,
+  ]);
 
   const showMicControls = microphoneEnabled && !recordingUiActive;
   const showWebcamControls = webcamEnabled && !recordingUiActive;
@@ -189,11 +185,14 @@ export function LaunchWindow() {
   });
   const isVertical = trayLayout === "left" || trayLayout === "right";
 
-  const [isPositionPickerOpen, setIsPositionPickerOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isPositionOpen, setIsPositionOpen] = useState(false);
   const [confirmRetake, setConfirmRetake] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const closeAfterDiscardRef = useRef(false);
   const [supportsCursorModeToggle, setSupportsCursorModeToggle] = useState(false);
+  const [nativeScreenOnly, setNativeScreenOnly] = useState(false);
   const hudBarRef = useRef<HTMLDivElement | null>(null);
   const deviceSelectorRef = useRef<HTMLDivElement | null>(null);
   // Measured bar height, anchors the popups beside the tall vertical tray so they don't overlap it.
@@ -251,7 +250,15 @@ export function LaunchWindow() {
       .getPlatform()
       .then((platform) => {
         if (!cancelled) {
+          const screenOnly = !window.foomNative?.isBrowserPreview && platform !== "win32";
+          setNativeScreenOnly(screenOnly);
           setSupportsCursorModeToggle(platform === "win32" || platform === "darwin");
+          if (screenOnly) {
+            setCursorCaptureMode("system");
+            setMicrophoneEnabled(false);
+            setSystemAudioEnabled(false);
+            void setWebcamEnabled(false);
+          }
         }
       })
       .catch(() => {
@@ -263,48 +270,23 @@ export function LaunchWindow() {
     return () => {
       cancelled = true;
     };
-  }, []);
-
-  useEffect(() => {
-    if (!import.meta.env.DEV) {
-      return;
-    }
-
-    void requestCameraAccess().catch((error) => {
-      console.warn("Failed to trigger camera access request during development:", error);
-    });
-  }, []);
+  }, [
+    setCursorCaptureMode,
+    setMicrophoneEnabled,
+    setSystemAudioEnabled,
+    setWebcamEnabled,
+  ]);
 
   // Position picker: close on outside click / Escape.
-  useEffect(() => {
-    if (!isPositionPickerOpen) return;
-
-    const handlePointerDown = (event: PointerEvent) => {
-      if (!hudBarRef.current?.contains(event.target as Node)) {
-        setIsPositionPickerOpen(false);
-      }
-    };
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setIsPositionPickerOpen(false);
-    };
-
-    window.addEventListener("pointerdown", handlePointerDown);
-    window.addEventListener("keydown", handleEscape);
-    return () => {
-      window.removeEventListener("pointerdown", handlePointerDown);
-      window.removeEventListener("keydown", handleEscape);
-    };
-  }, [isPositionPickerOpen]);
-
-  // Resize the overlay window to fit content, else the taller vertical tray gets clipped
-  // and scrolls. Measure from the window's bottom-centre (the anchor the main process
-  // preserves) so fixed bottom/centre offsets keep this stable and it doesn't oscillate.
+  // Size the native surface for the current edge, including popovers and dialogs.
+  // Measure content dimensions so resizing the window does not feed back into them.
   const lastHudSizeRef = useRef({ width: 0, height: 0, layout: "" });
   const hudSizeRequestRef = useRef(0);
   const hudNativeUpdateQueueRef = useRef<Promise<void>>(Promise.resolve());
   const persistHudPositionRef = useRef(false);
+  const manuallyPositionedRef = useRef(false);
   const measureHudSize = useCallback(
-    (layoutOverride: TrayLayout = trayLayout, pickerOpenOverride = isPositionPickerOpen) => {
+    (layoutOverride: TrayLayout = trayLayout, settingsOpenOverride = isSettingsOpen || isPositionOpen) => {
     const barEl = hudBarRef.current;
     if (!barEl || !window.electronAPI?.setHudOverlaySize) return;
     const verticalLayout = layoutOverride === "left" || layoutOverride === "right";
@@ -314,56 +296,35 @@ export function LaunchWindow() {
     const TOP_MARGIN = 24;
     // Match the native overlay's minimum width so collapsed docks stay compact.
     const MIN_WIDTH = 80;
-    // Keep the native transparent window large enough for the screen-shaped
-    // position picker, including its soft edge shadow, while it is open.
-    const POSITION_MENU_WIDTH = 224;
-    const POSITION_MENU_HEIGHT = 168;
-    const POSITION_MENU_GAP = 8;
+    const SETTINGS_PANEL_WIDTH = 320;
+    const SETTINGS_PANEL_HEIGHT = 332;
+    const SETTINGS_PANEL_GAP = 10;
 
-    let topFromBottom = 20 + barEl.scrollHeight;
+    const popup = deviceSelectorRef.current;
+    const popupWidth = Math.max(popup?.scrollWidth ?? 0, settingsOpenOverride ? SETTINGS_PANEL_WIDTH : 0);
+    const popupHeight = Math.max(popup?.scrollHeight ?? 0, settingsOpenOverride ? SETTINGS_PANEL_HEIGHT : 0);
+    const barWidth = barEl.scrollWidth;
+    const barHeight = barEl.scrollHeight;
+    let width = Math.max(MIN_WIDTH, barWidth + SIDE_MARGIN * 2);
+    let height = barHeight + TOP_MARGIN * 2;
 
-    // Popovers are absolutely positioned, so ResizeObserver does not include them in
-    // the bar's measured bounds. Reserve space in the native overlay in every dock
-    // direction or the transparent window clips the position menu at screen edges.
-    if (pickerOpenOverride && !verticalLayout) {
-      topFromBottom += POSITION_MENU_HEIGHT + POSITION_MENU_GAP * 2;
+    if (verticalLayout) {
+      if (popupWidth) width += popupWidth + SETTINGS_PANEL_GAP;
+      height = Math.max(height, popupHeight + TOP_MARGIN * 2);
+    } else {
+      width = Math.max(width, popupWidth + SIDE_MARGIN * 2);
+      height += popupHeight ? popupHeight + SETTINGS_PANEL_GAP : 0;
     }
 
-    if (deviceSelectorRef.current) {
-      const popupHeight = deviceSelectorRef.current.scrollHeight;
-      if (popupHeight > 0) {
-        const popupBottomOffset = verticalLayout
-          ? barEl.scrollHeight + HUD_DEVICE_POPUP_GAP
-          : HUD_DEVICE_POPUP_HORIZONTAL_BOTTOM;
-        topFromBottom = Math.max(topFromBottom, popupBottomOffset + popupHeight);
-      }
+    // Radix renders dialogs through a portal, outside the observed toolbar.
+    // Reserve a real native surface or their buttons are clipped on compact docks.
+    if (confirmRetake || confirmDiscard || confirmClose) {
+      width = Math.max(width, 440);
+      height = Math.max(height, 420);
     }
-
-    let halfWidth = barEl.scrollWidth / 2;
-
-    if (pickerOpenOverride) {
-      // The picker is centered above/below horizontal docks and sits beside
-      // vertical docks. Reserve enough width for both placements.
-      halfWidth = Math.max(
-        halfWidth,
-        verticalLayout
-          ? POSITION_MENU_WIDTH / 2 + POSITION_MENU_GAP + 48
-          : POSITION_MENU_WIDTH / 2,
-      );
-    }
-
-    if (deviceSelectorRef.current) {
-      const popupWidth = deviceSelectorRef.current.scrollWidth;
-      halfWidth = Math.max(halfWidth, popupWidth / 2);
-    }
-
-    setHudBarHeight((prev) => {
-      const next = Math.round(barEl.scrollHeight);
-      return Math.abs(prev - next) > 1 ? next : prev;
-    });
-
-    const width = Math.max(MIN_WIDTH, Math.ceil(halfWidth * 2) + SIDE_MARGIN);
-    const height = Math.ceil(topFromBottom) + TOP_MARGIN;
+    setHudBarHeight(barHeight);
+    width = Math.ceil(width);
+    height = Math.ceil(height);
     if (
       width === lastHudSizeRef.current.width &&
       height === lastHudSizeRef.current.height &&
@@ -383,33 +344,40 @@ export function LaunchWindow() {
           // The saved edge is the source of truth at startup. The Rust shell may
           // have a stale physical coordinate from an older/manual placement; keep
           // the visible toolbar aligned with the selected edge in the picker.
-          const preservePosition = false;
-          const result = await window.electronAPI!.setHudOverlaySize(
+          const preservePosition = manuallyPositionedRef.current;
+          const result = await withNativeCommandTimeout<
+            { success?: boolean; message?: string; error?: string } | undefined
+          >(window.electronAPI!.setHudOverlaySize(
             width,
             height,
             layoutOverride,
             preservePosition,
-          );
+          ), "Toolbar position did not respond. Please choose the position again.");
           if (requestId !== hudSizeRequestRef.current) return;
           if (result?.success === false) {
             lastHudSizeRef.current = { width: 0, height: 0, layout: "" };
             console.warn("Could not reposition recording controls:", result.message ?? result.error);
+            toast.error(result.message ?? result.error ?? "Could not move recording controls. Please try again.");
             return;
           }
           lastHudSizeRef.current = { width, height, layout: layoutOverride };
           if (persistHudPositionRef.current) {
             persistHudPositionRef.current = false;
-            await window.electronAPI?.persistHudOverlayPlacement?.();
+            // Persistence must never hold up the next position selection.
+            void window.electronAPI?.persistHudOverlayPlacement?.().catch((error) => {
+              console.warn("Could not save toolbar placement:", error);
+            });
           }
         } catch (error) {
           if (requestId !== hudSizeRequestRef.current) return;
           lastHudSizeRef.current = { width: 0, height: 0, layout: "" };
           persistHudPositionRef.current = false;
           console.warn("Could not resize recording controls:", error);
+          toast.error(error instanceof Error ? error.message : "Could not move recording controls. Please try again.");
         }
       });
     },
-    [trayLayout, isPositionPickerOpen],
+    [trayLayout, isSettingsOpen, isPositionOpen, confirmRetake, confirmDiscard, confirmClose],
   );
 
   // One persistent observer; elements wire themselves up via callback refs as they
@@ -467,8 +435,8 @@ export function LaunchWindow() {
 
   // Keep the overlay clickable while a modal surface is open.
   useEffect(() => {
-    setHudMouseEventsEnabled(confirmRetake || confirmClose);
-  }, [confirmRetake, confirmClose, setHudMouseEventsEnabled]);
+    setHudMouseEventsEnabled(confirmRetake || confirmDiscard || confirmClose);
+  }, [confirmRetake, confirmDiscard, confirmClose, setHudMouseEventsEnabled]);
 
   const [selectedSource, setSelectedSource] = useState({
     name: "Choose screen",
@@ -498,7 +466,12 @@ export function LaunchWindow() {
 
     const interval = setInterval(checkSelectedSource, 500);
     return () => clearInterval(interval);
-  }, []);
+  }, [
+    setCursorCaptureMode,
+    setMicrophoneEnabled,
+    setSystemAudioEnabled,
+    setWebcamEnabled,
+  ]);
 
   const openSourceSelector = async () => {
     if (window.electronAPI) {
@@ -550,9 +523,9 @@ export function LaunchWindow() {
   }, [recording, finalizing, countdownValue]);
   /** Selects a specific screen edge and immediately remeasures the native HUD. */
   const setTrayPosition = (position: TrayLayout) => {
+    manuallyPositionedRef.current = false;
     setTrayLayout(position);
     saveUserPreferences({ trayLayout: position });
-    setIsPositionPickerOpen(false);
     persistHudPositionRef.current = true;
     // Let the dock's flex direction and dimensions commit before measuring. This
     // explicitly calls the native positioning command, even if ResizeObserver
@@ -620,6 +593,7 @@ export function LaunchWindow() {
     scheduleDragMovement();
   };
   const handleHudDragPointerEnd = (event: React.PointerEvent<HTMLDivElement>) => {
+    manuallyPositionedRef.current = true;
     dragLastPositionRef.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
@@ -630,13 +604,13 @@ export function LaunchWindow() {
     } else if (!dragMoveInFlightRef.current) {
       flushDragMovementRef.current();
     }
-    if (!confirmRetake) {
+    if (!confirmRetake && !confirmDiscard && !confirmClose) {
       setHudMouseEventsEnabled(false);
     }
   };
 
   const releaseMouseIfIdle = () => {
-    if (!confirmRetake) {
+    if (!confirmRetake && !confirmDiscard && !confirmClose) {
       setHudMouseEventsEnabled(false);
     }
   };
@@ -644,10 +618,12 @@ export function LaunchWindow() {
   // Device popup placement depends on which edge the bar is docked to.
   const devicePopupStyle: React.CSSProperties =
     trayLayout === "top"
-      ? { top: hudBarHeight + HUD_DEVICE_POPUP_GAP }
-      : isVertical
-        ? { bottom: hudBarHeight + HUD_DEVICE_POPUP_GAP }
-        : { bottom: HUD_DEVICE_POPUP_HORIZONTAL_BOTTOM };
+      ? { top: hudBarHeight + HUD_DEVICE_POPUP_GAP, left: "50%", transform: "translateX(-50%)" }
+      : trayLayout === "left"
+        ? { left: 80, top: "50%", transform: "translateY(-50%)" }
+        : trayLayout === "right"
+          ? { right: 80, top: "50%", transform: "translateY(-50%)" }
+          : { bottom: HUD_DEVICE_POPUP_HORIZONTAL_BOTTOM, left: "50%", transform: "translateX(-50%)" };
 
   const barPositionStyle: React.CSSProperties =
     trayLayout === "top"
@@ -658,15 +634,6 @@ export function LaunchWindow() {
           ? { right: 20, left: "auto", top: "50%", bottom: "auto", transform: "translateY(-50%)" }
           : { bottom: 20, left: "50%", top: "auto", right: "auto", transform: "translateX(-50%)" };
 
-  const positionMenuStyle: React.CSSProperties =
-    trayLayout === "top"
-      ? { left: "50%", top: "calc(100% + 8px)", transform: "translateX(-50%)" }
-      : trayLayout === "left"
-        ? { left: "calc(100% + 8px)", top: "50%", transform: "translateY(-50%)" }
-        : trayLayout === "right"
-          ? { right: "calc(100% + 8px)", top: "50%", transform: "translateY(-50%)" }
-          : { bottom: "calc(100% + 8px)", left: "50%", transform: "translateX(-50%)" };
-
   return (
     // Avoid w-screen/h-screen: 100vw can exceed the inner layout width when scrollbars
     // affect the viewport (Windows), causing a horizontal scrollbar (issue #305).
@@ -675,7 +642,7 @@ export function LaunchWindow() {
       onPointerMove={(event) => {
         const target = event.target as HTMLElement | null;
         const shouldCapture =
-          confirmRetake || confirmClose ||
+          confirmRetake || confirmDiscard || confirmClose ||
           Boolean(target?.closest("[data-hud-interactive='true']"));
         setHudMouseEventsEnabled(shouldCapture);
       }}
@@ -687,12 +654,12 @@ export function LaunchWindow() {
           ref={setDeviceSelectorEl}
           data-hud-interactive="true"
           style={devicePopupStyle}
-          className={`fixed left-1/2 -translate-x-1/2 flex items-center gap-2 animate-mic-panel-in ${styles.electronNoDrag}`}
+          className={`fixed flex items-center gap-2 animate-mic-panel-in ${styles.electronNoDrag}`}
         >
           {/* Mic selector */}
           {showMicControls && (
             <div
-              className={`flex h-9 items-center gap-2 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0b0c10]/90 px-3 py-1.5 shadow-[0_18px_42px_rgba(0,0,0,0.4)] backdrop-blur-2xl transition-all duration-300 ${!micExpanded ? "opacity-60 grayscale-[0.5]" : "opacity-100"}`}
+              className={`flex h-9 items-center gap-2 overflow-hidden rounded-full border border-white/[0.14] bg-[linear-gradient(180deg,rgba(26,28,34,0.9)_0%,rgba(11,12,16,0.94)_100%)] px-3.5 py-1.5 shadow-[0_18px_42px_rgba(0,0,0,0.48),inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-2xl backdrop-saturate-[180%] transition-all duration-300 ${!micExpanded ? "opacity-65 grayscale-[0.4]" : "opacity-100"}`}
               onMouseEnter={() => setIsMicHovered(true)}
               onMouseLeave={() => setIsMicHovered(false)}
               onFocus={() => setIsMicFocused(true)}
@@ -739,7 +706,7 @@ export function LaunchWindow() {
           {/* Webcam selector */}
           {showWebcamControls && (
             <div
-              className={`flex h-9 items-center gap-2 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0b0c10]/90 px-3 py-1.5 shadow-[0_18px_42px_rgba(0,0,0,0.4)] backdrop-blur-2xl transition-all duration-300 ${!webcamExpanded ? "opacity-60 grayscale-[0.5]" : "opacity-100"}`}
+              className={`flex h-9 items-center gap-2 overflow-hidden rounded-full border border-white/[0.14] bg-[linear-gradient(180deg,rgba(26,28,34,0.9)_0%,rgba(11,12,16,0.94)_100%)] px-3.5 py-1.5 shadow-[0_18px_42px_rgba(0,0,0,0.48),inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-2xl backdrop-saturate-[180%] transition-all duration-300 ${!webcamExpanded ? "opacity-65 grayscale-[0.4]" : "opacity-100"}`}
               onMouseEnter={() => setIsWebcamHovered(true)}
               onMouseLeave={() => setIsWebcamHovered(false)}
               onFocus={() => setIsWebcamFocused(true)}
@@ -821,18 +788,19 @@ export function LaunchWindow() {
         </div>
       )}
 
-      <Dialog open={confirmRetake} onOpenChange={setConfirmRetake}>
-        <DialogContent className="border border-white/10 bg-[#111] text-white sm:max-w-sm">
+      <Dialog open={confirmRetake || confirmDiscard} onOpenChange={(open) => { if (!open) { setConfirmRetake(false); setConfirmDiscard(false); } }}>
+        <DialogContent className="max-h-[calc(100vh-32px)] w-[calc(100%-32px)] max-w-sm overflow-y-auto rounded-xl border border-white/10 bg-[#111] text-white">
           <DialogHeader>
             <DialogTitle>Keep this recording?</DialogTitle>
           </DialogHeader>
           <DialogDescription className="text-zinc-400">
-            Save it and open the editor, or discard it and record again.
+            {confirmDiscard ? "Save this take in the editor, or discard it and return to the recorder." : "Discard this take and start again with the same screen and devices, or save it in the editor."}
           </DialogDescription>
           <div className="mt-5 grid gap-2">
             <Button
               onClick={() => {
                 setConfirmRetake(false);
+                setConfirmDiscard(false);
                 void toggleRecording();
               }}
             >
@@ -842,12 +810,14 @@ export function LaunchWindow() {
               variant="destructive"
               onClick={() => {
                 setConfirmRetake(false);
-                cancelRecording();
+                setConfirmDiscard(false);
+                if (confirmDiscard) cancelRecording();
+                else void restartRecording();
               }}
             >
-              Discard &amp; record again
+              {confirmDiscard ? "Discard recording" : "Discard & record again"}
             </Button>
-            <Button variant="ghost" onClick={() => setConfirmRetake(false)}>
+            <Button variant="ghost" onClick={() => { setConfirmRetake(false); setConfirmDiscard(false); }}>
               Keep recording
             </Button>
           </div>
@@ -855,16 +825,16 @@ export function LaunchWindow() {
       </Dialog>
 
       <Dialog open={confirmClose} onOpenChange={setConfirmClose}>
-        <DialogContent className="border border-white/10 bg-[#111] text-white sm:max-w-sm">
+        <DialogContent className="max-h-[calc(100vh-32px)] w-[calc(100%-32px)] max-w-sm overflow-y-auto rounded-xl border border-white/10 bg-[#111] text-white">
           <DialogHeader>
-            <DialogTitle>Close foOom?</DialogTitle>
+            <DialogTitle>Close foOm?</DialogTitle>
           </DialogHeader>
           <DialogDescription className="text-zinc-400">
             {finalizing
               ? "Your recording is being saved. Let it finish to open it in the editor."
               : countdownValue !== null
-                ? "The recording countdown is running. You can cancel it and close foOom."
-                : "Save this take in the editor, or discard it before closing foOom."}
+                ? "The recording countdown is running. You can cancel it and close foOm."
+                : "Save this take in the editor, or discard it before closing foOm."}
           </DialogDescription>
           <div className="mt-5 grid gap-2">
             <Button
@@ -878,7 +848,7 @@ export function LaunchWindow() {
               variant="destructive"
               onClick={handleCloseDiscard}
               disabled={finalizing}
-              aria-label="Discard recording and close foOom"
+              aria-label="Discard recording and close foOm"
             >
               {finalizing ? "Discard unavailable while saving" : "Discard recording & close app"}
             </Button>
@@ -896,15 +866,18 @@ export function LaunchWindow() {
       {/* Recorder dock can be positioned on any screen edge. */}
       <div
         ref={setHudBarEl}
+        role="group"
+        aria-label="Recording controls"
         data-hud-interactive="true"
         data-tray-layout={trayLayout}
+        data-vertical={isVertical ? "true" : "false"}
+        data-take-active={recordingUiActive}
+        data-settings-open={isSettingsOpen || isPositionOpen ? "true" : "false"}
         style={barPositionStyle}
-        className={`fixed flex rounded-full border border-white/[0.10] bg-[#07080a]/90 shadow-[0_20px_60px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-2xl backdrop-saturate-[140%] ${
+        className={`foom-recorder-capsule fixed flex ${
           isVertical
-            ? `max-h-[calc(100vh-3rem)] flex-col items-center gap-1 px-1 py-1.5 ${
-                isPositionPickerOpen ? "" : "overflow-y-auto"
-              }`
-            : "items-center gap-1.5 px-2 py-1.5"
+            ? "max-h-[calc(100vh-3rem)] flex-col items-center gap-2 px-2.5 py-2.5 overflow-y-auto"
+            : "items-center gap-2"
         }`}
         onPointerEnter={() => setHudMouseEventsEnabled(true)}
         onPointerDown={() => setHudMouseEventsEnabled(true)}
@@ -913,324 +886,196 @@ export function LaunchWindow() {
       >
         {/* Drag handle */}
         <div
-          className={`flex ${isVertical ? "h-6 w-8" : "h-8 w-7"} cursor-grab items-center justify-center active:cursor-grabbing ${styles.electronNoDrag}`}
+          className={`foom-recorder-grip ${styles.electronNoDrag}`}
+          title="Drag toolbar"
           onPointerDown={handleHudDragPointerDown}
           onPointerMove={handleHudDragPointerMove}
           onPointerUp={handleHudDragPointerEnd}
           onPointerCancel={handleHudDragPointerEnd}
         >
-          {getIcon("drag", "text-white/30")}
-        </div>
-
-        <div className={`relative ${styles.electronNoDrag}`}>
-          <Tooltip content="Toolbar position">
-            <button
-              data-testid="launch-tray-layout-button"
-              type="button"
-              aria-label="Choose toolbar position"
-              aria-expanded={isPositionPickerOpen}
-              aria-haspopup="menu"
-              className={`${hudIconBtnClasses} ${isPositionPickerOpen ? "bg-white/15 text-white" : "text-white/60"} ${styles.electronNoDrag}`}
-              onClick={() => setIsPositionPickerOpen((open) => !open)}
-            >
-              {trayLayout === "top" ? (
-                <ArrowUp size={ICON_SIZE - 2} />
-              ) : trayLayout === "left" ? (
-                <ArrowLeft size={ICON_SIZE - 2} />
-              ) : trayLayout === "right" ? (
-                <ArrowRight size={ICON_SIZE - 2} />
-              ) : (
-                <ArrowDown size={ICON_SIZE - 2} />
-              )}
-            </button>
-          </Tooltip>
-          {isPositionPickerOpen && (
-            <div
-              role="menu"
-              aria-label="Toolbar position"
-              style={positionMenuStyle}
-              className="absolute z-[80] h-[168px] w-[224px] rounded-[26px] border border-white/10 bg-[#111318]/95 p-2 shadow-[0_12px_40px_rgba(0,0,0,.55)] backdrop-blur-xl"
-            >
-              <div
-                className="absolute inset-[9px] rounded-[21px] border border-white/35 bg-white/[.015]"
-                aria-hidden="true"
-              />
-              {(
-                [
-                  [
-                    "top",
-                    "Top",
-                    { left: "50%", top: 12, width: 88, height: 18, transform: "translateX(-50%)" },
-                  ],
-                  [
-                    "left",
-                    "Left",
-                    { left: 12, top: "50%", width: 18, height: 56, transform: "translateY(-50%)" },
-                  ],
-                  [
-                    "right",
-                    "Right",
-                    { right: 12, top: "50%", width: 18, height: 56, transform: "translateY(-50%)" },
-                  ],
-                  [
-                    "bottom",
-                    "Bottom",
-                    { left: "50%", bottom: 12, width: 88, height: 18, transform: "translateX(-50%)" },
-                  ],
-                ] as const
-              ).map(([position, label, placement]) => (
-                <button
-                  key={position}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={trayLayout === position}
-                  aria-label={`Dock toolbar ${label.toLowerCase()}`}
-                  title={`${label} edge`}
-                  data-testid={`launch-tray-position-${position}`}
-                  style={placement}
-                  onClick={() => setTrayPosition(position)}
-                  className={`absolute z-10 rounded-full border transition-[background,border-color,box-shadow] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300/80 ${
-                    trayLayout === position
-                      ? "border-violet-300 bg-violet-300/25 shadow-[0_0_0_2px_rgba(196,181,253,.2),0_0_16px_rgba(167,139,250,.3)]"
-                      : "border-white/40 bg-[#15161a] hover:border-white/80 hover:bg-white/10"
-                  }`}
-                />
-              ))}
-            </div>
-          )}
+          {getIcon("drag", "text-current")}
         </div>
 
         {/* Keep docking available while recording so users can move the compact HUD. */}
         {!recordingUiActive && (
           <>
-        {/* Source selector */}
-        <button
-          data-testid="launch-source-selector-button"
-          disabled={recordingUiActive}
-          className={`${hudGroupClasses} h-8 ${isVertical ? "w-8 justify-center px-0" : "px-2.5"} ${styles.electronNoDrag}`}
-          onClick={openSourceSelector}
-          title={selectedSource.name}
-          aria-label={`Choose capture source, ${selectedSource.name}`}
-        >
-          {selectedSource.kind === "window" ? (
-            <AppWindow size={ICON_SIZE} className="text-white/80" />
-          ) : (
-            <Monitor size={ICON_SIZE} className="text-white/80" />
-          )}
-          <span
-            className={`${isVertical ? "sr-only" : "max-w-[86px]"} truncate text-[11px] font-medium text-white/75`}
-          >
-            {selectedSource.name}
-          </span>
-        </button>
-
-        {/* Audio controls group */}
-        <div className={`${hudGroupClasses} ${isVertical ? "flex-col py-1" : ""} ${styles.electronNoDrag}`}>
-          <button
-            data-testid="launch-system-audio-button"
-            disabled={recordingUiActive}
-            className={`${hudIconBtnClasses} disabled:cursor-not-allowed disabled:opacity-40 ${systemAudioEnabled ? "drop-shadow-[0_0_8px_rgba(255,255,255,0.45)]" : ""}`}
-            onClick={() => setSystemAudioEnabled(!systemAudioEnabled)}
-            aria-label={systemAudioEnabled ? t("audio.disableSystemAudio") : t("audio.enableSystemAudio")}
-            title={
-              systemAudioEnabled ? t("audio.disableSystemAudio") : t("audio.enableSystemAudio")
-            }
-          >
-            {systemAudioEnabled
-              ? getIcon("volumeOn", "text-white")
-              : getIcon("volumeOff", "text-white/40")}
-          </button>
-          <button
-            data-testid="launch-microphone-button"
-            disabled={recordingUiActive}
-            className={`${hudIconBtnClasses} disabled:cursor-not-allowed disabled:opacity-40 ${microphoneEnabled ? "drop-shadow-[0_0_8px_rgba(255,255,255,0.45)]" : ""}`}
-            onClick={toggleMicrophone}
-            aria-label={microphoneEnabled ? t("audio.disableMicrophone") : t("audio.enableMicrophone")}
-            title={microphoneEnabled ? t("audio.disableMicrophone") : t("audio.enableMicrophone")}
-          >
-            {microphoneEnabled
-              ? getIcon("micOn", "text-white")
-              : getIcon("micOff", "text-white/40")}
-          </button>
-          <button
-            data-testid="launch-webcam-button"
-            disabled={recordingUiActive}
-            className={`${hudIconBtnClasses} disabled:cursor-not-allowed disabled:opacity-40 ${webcamEnabled ? "drop-shadow-[0_0_8px_rgba(255,255,255,0.45)]" : ""}`}
-            aria-label={webcamEnabled ? t("webcam.disableWebcam") : t("webcam.enableWebcam")}
-            onClick={async () => {
-              await setWebcamEnabled(!webcamEnabled);
-            }}
-            title={webcamEnabled ? t("webcam.disableWebcam") : t("webcam.enableWebcam")}
-          >
-            {webcamEnabled
-              ? getIcon("webcamOn", "text-white")
-              : getIcon("webcamOff", "text-white/40")}
-          </button>
-          {supportsCursorModeToggle && (
-            <button
-              data-testid="launch-cursor-mode-button"
+            {/* Group 2: Capture-mode segmented selector */}
+            <CaptureModeSelector
+              mode={
+                selectedSource.kind === "window"
+                  ? "window"
+                  : selectedSource.kind === "region"
+                    ? "region"
+                    : "screen"
+              }
+              selectedSourceName={selectedSource.name}
               disabled={recordingUiActive}
-              className={`${hudIconBtnClasses} disabled:cursor-not-allowed disabled:opacity-40 ${
-                cursorCaptureMode === "editable-overlay"
-                  ? "drop-shadow-[0_0_8px_rgba(255,255,255,0.45)]"
-                  : ""
-              }`}
-              aria-label={
-                cursorCaptureMode === "editable-overlay"
-                  ? t("cursor.useSystemCursor")
-                  : t("cursor.useEditableCursor")
-              }
-              onClick={() =>
-                setCursorCaptureMode(
-                  cursorCaptureMode === "editable-overlay" ? "system" : "editable-overlay",
-                )
-              }
-              title={
-                cursorCaptureMode === "editable-overlay"
-                  ? t("cursor.useSystemCursor")
-                  : t("cursor.useEditableCursor")
-              }
-            >
-              {getIcon(
-                "cursor",
-                cursorCaptureMode === "editable-overlay" ? "text-white" : "text-white/40",
-              )}
-            </button>
-          )}
-        </div>
+              vertical={isVertical}
+              onOpenSourceSelector={openSourceSelector}
+            />
+            <ToolbarPositionPopover
+              open={isPositionOpen}
+              onOpenChange={(open) => { setIsPositionOpen(open); if (open) setIsSettingsOpen(false); }}
+              edge={trayLayout}
+              onSelect={setTrayPosition}
+            />
+
+            <ToolbarSeparator vertical={isVertical} />
+
+            {/* Group 3: Recording device controls */}
+            <div className={`flex items-center gap-1.5 ${isVertical ? "flex-col" : ""} ${styles.electronNoDrag}`}>
+              <button
+                data-testid="launch-webcam-button"
+                aria-pressed={webcamEnabled}
+                disabled={recordingUiActive || nativeScreenOnly}
+                className="foom-recorder-control"
+                aria-label={webcamEnabled ? t("webcam.disableWebcam") : t("webcam.enableWebcam")}
+                onClick={async () => {
+                  await setWebcamEnabled(!webcamEnabled);
+                }}
+                title={nativeScreenOnly ? "Webcam capture is unavailable in this native screen-only backend" : webcamEnabled ? t("webcam.disableWebcam") : t("webcam.enableWebcam")}
+              >
+                {getIcon(webcamEnabled ? "webcamOn" : "webcamOff", "text-current")}
+              </button>
+              <button
+                data-testid="launch-microphone-button"
+                aria-pressed={microphoneEnabled}
+                disabled={recordingUiActive || nativeScreenOnly}
+                className="foom-recorder-control"
+                onClick={toggleMicrophone}
+                aria-label={microphoneEnabled ? t("audio.disableMicrophone") : t("audio.enableMicrophone")}
+                title={nativeScreenOnly ? "Microphone capture is unavailable in this native screen-only backend" : microphoneEnabled ? t("audio.disableMicrophone") : t("audio.enableMicrophone")}
+              >
+                {getIcon(microphoneEnabled ? "micOn" : "micOff", "text-current")}
+              </button>
+              <button
+                data-testid="launch-system-audio-button"
+                aria-pressed={systemAudioEnabled}
+                disabled={recordingUiActive || nativeScreenOnly}
+                className="foom-recorder-control"
+                onClick={() => setSystemAudioEnabled(!systemAudioEnabled)}
+                aria-label={systemAudioEnabled ? t("audio.disableSystemAudio") : t("audio.enableSystemAudio")}
+                title={
+                  systemAudioEnabled ? t("audio.disableSystemAudio") : t("audio.enableSystemAudio")
+                }
+              >
+                {getIcon(systemAudioEnabled ? "volumeOn" : "volumeOff", "text-current")}
+              </button>
+            </div>
+
+            <ToolbarSeparator vertical={isVertical} />
           </>
         )}
 
-        {/* Record/Stop group */}
-        <button
-          data-testid="launch-record-button"
-          data-recording={recordingUiActive}
-          aria-label={countdownValue !== null ? `Recording starts in ${countdownValue}` : finalizing ? "Saving recording" : recording ? "Stop recording and open editor" : "Start recording"}
-          title={countdownValue !== null ? `Recording starts in ${countdownValue}` : finalizing ? "Saving recording" : recording ? "Stop recording and open editor" : "Start recording"}
-          disabled={finalizing}
-          className={`${styles.recordControl} flex items-center justify-center rounded-full transition-[min-width,background-color] duration-150 ${
-            recordingUiActive
-              ? isVertical
-                ? "h-[52px] w-[52px] min-w-[52px] flex-col gap-0 px-1 py-1"
-                : "h-9 min-w-[78px] gap-1.5 px-2 py-1"
-              : "h-9 min-w-[36px] p-2"
-          } ${styles.electronNoDrag} ${
-            recordingUiActive
-              ? paused
-                ? "bg-white/10 hover:bg-white/15 border border-white/20"
-                : "bg-white/20 hover:bg-white/25 border border-white/30 shadow-[0_0_12px_rgba(255,255,255,0.25)]"
-              : "bg-white/[0.06] hover:bg-white/[0.10] border border-white/10"
-          }`}
-          onClick={toggleRecording}
-          style={{ flex: "0 0 auto" }}
-        >
-          <div
-            className={`flex items-center justify-center ${
-              recordingUiActive ? (isVertical ? "flex-col gap-0.5" : "gap-1.5") : ""
-            }`}
-          >
-            {countdownValue !== null ? (
-              <span className="w-7 text-center text-white text-sm font-semibold tabular-nums">{countdownValue}</span>
-            ) : recordingUiActive
-              ? getIcon("stop", `text-white ${finalizing || paused ? "opacity-60" : "animate-pulse"}`)
-              : getIcon("record", "text-white/80")}
-            {recordingUiActive && countdownValue === null && (
-              <span
-                className={`${paused ? "text-white/60" : "text-white"} inline-block text-center font-semibold tabular-nums ${
-                  isVertical ? "w-auto text-[10px] leading-none" : "w-[34px] text-left text-xs"
-                }`}
-              >
-                {finalizing ? "Saving" : formatTimePadded(elapsedSeconds)}
-              </span>
-            )}
-          </div>
-        </button>
+        {/* Group 4: Studio / Settings & Primary Record button */}
+        <div className={`flex items-center gap-1.5 ${isVertical ? "flex-col" : ""} ${styles.electronNoDrag}`}>
+          {!recordingUiActive && (
+            <>
+              <RecordingSettingsPopover
+                open={isSettingsOpen}
+                onOpenChange={(open) => { setIsSettingsOpen(open); if (open) setIsPositionOpen(false); }}
+                cursorCaptureMode={cursorCaptureMode}
+                supportsCursorModeToggle={supportsCursorModeToggle}
+                shortcutOverlayEnabled={shortcutOverlayEnabled}
+                trayLayout={trayLayout}
+                onToggleCursorMode={() =>
+                  setCursorCaptureMode(
+                    cursorCaptureMode === "editable-overlay" ? "system" : "editable-overlay",
+                  )
+                }
+                onToggleShortcutOverlay={() => setShortcutOverlayEnabled(!shortcutOverlayEnabled)}
+                onHideControls={sendHudOverlayHide}
+                onOpenEditor={() => {
+                  const api = window.electronAPI || window.foomNative;
+                  if (api?.switchToEditor) {
+                    void withNativeCommandTimeout<{ success?: boolean; error?: string; message?: string }>(
+                      api.switchToEditor(), "The editor did not respond. Please try again.", 15000,
+                    ).then((result) => {
+                      if (result?.success === false) toast.error(result.error ?? result.message ?? "Could not open editor.");
+                    }).catch(error => toast.error(`Could not open editor: ${String(error)}`));
+                  } else {
+                    window.location.hash = "/video-editor";
+                  }
+                }}
+              />
+            </>
+          )}
+
+          <RecordButton
+            recordingUiActive={recordingUiActive}
+            countdownValue={countdownValue}
+            finalizing={finalizing}
+            openingEditor={openingEditor}
+            paused={paused}
+            elapsedSeconds={elapsedSeconds}
+            isVertical={isVertical}
+            onClick={toggleRecording}
+          />
+        </div>
 
         {recordingUiActive && (
           <div
-            className={`flex items-center gap-0.5 ${isVertical ? "flex-col" : ""} ${styles.electronNoDrag}`}
+            className={`foom-take-controls flex items-center gap-1 ${isVertical ? "flex-col" : ""} ${styles.electronNoDrag}`}
           >
             {(canPauseRecording || finalizing) && (
               <Tooltip
                 content={paused ? t("tooltips.resumeRecording") : t("tooltips.pauseRecording")}
               >
                 <button
-                  className={hudAuxIconBtnClasses}
+                  className="foom-recorder-control"
                   onClick={togglePaused}
-                  disabled={finalizing}
+                  disabled={finalizing || countdownValue !== null}
+                  aria-pressed={paused}
                   aria-label={paused ? t("tooltips.resumeRecording") : t("tooltips.pauseRecording")}
                 >
                   {getIcon(
                     paused ? "resume" : "pause",
-                    paused
-                      ? "text-white drop-shadow-[0_0_6px_rgba(255,255,255,0.4)]"
-                      : "text-white/60",
+                    paused ? "text-[#f5f5f5]" : "text-[#a3a3a3]",
                   )}
                 </button>
               </Tooltip>
             )}
             <Tooltip content={t("tooltips.restartRecording")}>
               <button
-                className={hudAuxIconBtnClasses}
+                className="foom-recorder-control"
                 aria-label={t("tooltips.restartRecording")}
-                onClick={restartRecording}
-                disabled={finalizing}
+                onClick={() => setConfirmRetake(true)}
+                disabled={finalizing || countdownValue !== null}
               >
-                {getIcon("restart", "text-white/60")}
+                {getIcon("restart", "text-[#a3a3a3]")}
               </button>
             </Tooltip>
             <Tooltip content={t("tooltips.cancelRecording")}>
               <button
-                className={hudAuxIconBtnClasses}
+                className="foom-recorder-control"
                 aria-label="Finish or discard this recording"
-                onClick={() => setConfirmRetake(true)}
-                disabled={finalizing}
+                onClick={() => setConfirmDiscard(true)}
+                disabled={finalizing || countdownValue !== null}
               >
-                {getIcon("cancel", "text-red-400")}
+                {getIcon("cancel", "text-[#ef4444]")}
               </button>
             </Tooltip>
           </div>
         )}
 
-        {!recordingUiActive && (
-          <Tooltip content={t("tooltips.openStudio")}>
-            <button
-              data-testid="launch-open-studio-button"
-              className={`${hudIconBtnClasses} ${styles.electronNoDrag}`}
-              aria-label="Open editor"
-              title={t("tooltips.openStudio") || "Open editor"}
-              onClick={() => window.electronAPI.switchToEditor()}
-            >
-              <Clapperboard size={ICON_SIZE} className="text-white/60" />
-            </button>
-          </Tooltip>
-        )}
+        <ToolbarSeparator vertical={isVertical} />
 
-        {/* Window controls remain available; recording mode keeps only essential actions. */}
-        <div className={`flex items-center gap-0.5 ${isVertical ? "flex-col border-t border-white/10 pt-1.5" : "ml-0.5 border-l border-white/10 pl-1.5"} ${styles.electronNoDrag}`}>
-            <button
-              className={windowBtnClasses}
-              disabled={recordingUiActive}
-              title={t("tooltips.hideHUD")}
-              aria-label={recordingUiActive ? "Hide recording controls (unavailable while recording)" : t("tooltips.hideHUD")}
-              onClick={sendHudOverlayHide}
-            >
-              {getIcon("minimize", "text-white")}
-            </button>
-            <button
-              className={windowBtnClasses}
-              title={t("tooltips.closeApp")}
-              aria-label={recordingUiActive ? "Close foOom and choose what to do with this recording" : t("tooltips.closeApp")}
-              onClick={() => {
-                if (recordingUiActive) {
-                  setConfirmClose(true);
-                } else {
-                  sendHudOverlayClose();
-                }
-              }}
-            >
-              {getIcon("close", "text-white")}
-            </button>
+        {/* Group 5: Window controls */}
+        <div className={`flex items-center gap-1 ${isVertical ? "flex-col" : ""} ${styles.electronNoDrag}`}>
+          <button
+            className="foom-recorder-close-btn"
+            title={t("tooltips.closeApp")}
+            aria-label={recordingUiActive ? "Close foOm and choose what to do with this recording" : t("tooltips.closeApp")}
+            onClick={() => {
+              if (recordingUiActive) {
+                setConfirmClose(true);
+              } else {
+                sendHudOverlayClose();
+              }
+            }}
+          >
+            {getIcon("close", "text-current")}
+          </button>
         </div>
       </div>
     </div>

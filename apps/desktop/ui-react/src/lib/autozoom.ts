@@ -1,6 +1,6 @@
 /**
  * @file autozoom.ts
- * @description Unified Smart Autozoom Engine for foOom Screen Recorder.
+ * @description Unified Smart Autozoom Engine for foOm Screen Recorder.
  * Provides spring-physics autozoom in live recording mode and post-recording processing.
  *
  * NOTE: Autozoom uses spring physics and click/scroll/pause tracking.

@@ -1,4 +1,9 @@
-import { layoutWithPadding, type PaddingEdges } from "@/lib/canvasPadding";
+import { isPanelWebcamLayout } from "@/lib/compositeLayout";
+import {
+	layoutWithPadding,
+	resolveCameraLayoutWithPadding,
+	type PaddingEdges,
+} from "@/lib/canvasPadding";
 import { Application, Graphics, Sprite } from "pixi.js";
 import {
 	type RenderRect,
@@ -7,7 +12,7 @@ import {
 	type WebcamLayoutPreset,
 	type WebcamSizePreset,
 } from "@/lib/compositeLayout";
-import type { CropRegion, WebcamMaskShape } from "../types";
+import type { CameraLayoutRegion, CropRegion, WebcamMaskShape } from "../types";
 
 interface LayoutParams {
 	container: HTMLDivElement;
@@ -25,6 +30,8 @@ interface LayoutParams {
 	webcamSizePreset?: WebcamSizePreset;
 	webcamPosition?: { cx: number; cy: number } | null;
 	webcamMaskShape?: WebcamMaskShape;
+	cameraLayoutRegions?: readonly CameraLayoutRegion[];
+	timeMs?: number;
 }
 
 interface LayoutResult {
@@ -35,6 +42,9 @@ interface LayoutResult {
 	maskRect: RenderRect;
 	maskBorderRadius: number;
 	webcamRect: StyledRenderRect | null;
+	screenVisible: boolean;
+	webcamCutout: boolean;
+	activeLayoutPreset?: WebcamLayoutPreset;
 	cropBounds: { startX: number; endX: number; startY: number; endY: number };
 }
 
@@ -84,15 +94,40 @@ export function layoutVideoContent(params: LayoutParams): LayoutResult | null {
 	const cropEndX = cropStartX + croppedVideoWidth;
 	const cropEndY = cropStartY + croppedVideoHeight;
 
-	const compositeLayout = layoutWithPadding({
-		canvasSize: { width, height },
-		screenSize: { width: croppedVideoWidth, height: croppedVideoHeight },
-		webcamSize: webcamDimensions,
-		layoutPreset: webcamLayoutPreset,
-		webcamSizePreset,
-		webcamPosition,
-		webcamMaskShape,
-	}, padding, params.paddingEdges);
+	const resolvedLayout = params.cameraLayoutRegions?.length
+		? resolveCameraLayoutWithPadding({
+				regions: params.cameraLayoutRegions,
+				timeMs: params.timeMs ?? 0,
+				fallback: {
+					layoutPreset: webcamLayoutPreset ?? "picture-in-picture",
+					webcamMaskShape: webcamMaskShape ?? "rectangle",
+					webcamSizePreset: webcamSizePreset ?? 17,
+					webcamPosition: webcamPosition ?? null,
+				},
+				canvasSize: { width, height },
+				screenSize: { width: croppedVideoWidth, height: croppedVideoHeight },
+				webcamSize: webcamDimensions,
+				padding,
+				edges: params.paddingEdges,
+			})
+		: null;
+
+	const compositeLayout = resolvedLayout
+		? resolvedLayout.layout
+		: layoutWithPadding(
+				{
+					canvasSize: { width, height },
+					screenSize: { width: croppedVideoWidth, height: croppedVideoHeight },
+					webcamSize: webcamDimensions,
+					layoutPreset: webcamLayoutPreset,
+					webcamSizePreset,
+					webcamPosition,
+					webcamMaskShape,
+				},
+				padding,
+				params.paddingEdges,
+			);
+	const activeLayoutPreset = resolvedLayout?.activeConfig.layoutPreset ?? webcamLayoutPreset;
 
 	if (!compositeLayout) {
 		return null;
@@ -100,12 +135,12 @@ export function layoutVideoContent(params: LayoutParams): LayoutResult | null {
 
 	const screenRect = compositeLayout.screenRect;
 
-	// Cover mode: scale to fill the rect (may crop), otherwise fit-to-width
+	// Split screen fills its panel; framed presets preserve the whole screen.
 	let scale: number;
 	if (compositeLayout.screenCover) {
 		scale = Math.max(screenRect.width / croppedVideoWidth, screenRect.height / croppedVideoHeight);
 	} else {
-		scale = screenRect.width / croppedVideoWidth;
+		scale = Math.min(screenRect.width / croppedVideoWidth, screenRect.height / croppedVideoHeight);
 	}
 
 	videoSprite.scale.set(scale);
@@ -130,9 +165,14 @@ export function layoutVideoContent(params: LayoutParams): LayoutResult | null {
 		screenRect.y,
 		screenRect.width,
 		screenRect.height,
-		compositeLayout.screenBorderRadius ?? (compositeLayout.screenCover ? 0 : borderRadius),
+		compositeLayout.screenCover ? 0 : borderRadius,
 	);
 	maskGraphics.fill({ color: 0xffffff });
+
+	const panel = isPanelWebcamLayout(activeLayoutPreset) && compositeLayout.webcamRect;
+	container.style.clipPath = panel
+		? `inset(${screenRect.y}px ${width - screenRect.x - screenRect.width}px ${height - screenRect.y - screenRect.height}px ${screenRect.x}px round ${compositeLayout.screenCover ? 0 : borderRadius}px)`
+		: "";
 
 	return {
 		stageSize: { width, height },
@@ -141,8 +181,11 @@ export function layoutVideoContent(params: LayoutParams): LayoutResult | null {
 		baseOffset: { x: spriteX, y: spriteY },
 		maskRect: compositeLayout.screenRect,
 		maskBorderRadius:
-			compositeLayout.screenBorderRadius ?? (compositeLayout.screenCover ? 0 : borderRadius),
+			compositeLayout.screenCover ? 0 : borderRadius,
 		webcamRect: compositeLayout.webcamRect,
+		screenVisible: compositeLayout.screenVisible !== false,
+		webcamCutout: compositeLayout.webcamCutout === true,
+		activeLayoutPreset,
 		cropBounds: { startX: cropStartX, endX: cropEndX, startY: cropStartY, endY: cropEndY },
 	};
 }

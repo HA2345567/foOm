@@ -1,6 +1,7 @@
 import type { Range, Span } from "dnd-timeline";
 import { useTimelineContext } from "dnd-timeline";
 import {
+	AudioWaveform,
 	Captions,
 	Clapperboard,
 	Check,
@@ -12,7 +13,7 @@ import {
 	Scissors,
 	WandSparkles,
 	ZoomIn,
-} from "lucide-react";
+} from "@/components/icons/MacIcons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
@@ -31,7 +32,7 @@ import { cn } from "@/lib/utils";
 import { ASPECT_RATIOS, type AspectRatio, getAspectRatioLabel } from "@/utils/aspectRatioUtils";
 import { formatShortcut } from "@/utils/platformUtils";
 import { BLUR_REGIONS_ENABLED } from "../featureFlags";
-import type { AnnotationRegion, SpeedRegion, TrimRegion, ZoomRegion } from "../types";
+import type { AnnotationRegion, LoupeRegion, SpeedRegion, TrimRegion, ZoomRegion } from "../types";
 import BackgroundWaveform from "./BackgroundWaveform";
 import Item from "./Item";
 import KeyframeMarkers from "./KeyframeMarkers";
@@ -42,6 +43,7 @@ const ZOOM_ROW_ID = "row-zoom";
 const TRIM_ROW_ID = "row-trim";
 const ANNOTATION_ROW_ID = "row-annotation";
 const BLUR_ROW_ID = "row-blur";
+const LOUPE_ROW_ID = "row-loupe";
 const SPEED_ROW_ID = "row-speed";
 const FALLBACK_RANGE_MS = 1000;
 const TARGET_MARKER_COUNT = 12;
@@ -69,6 +71,8 @@ interface TimelineEditorProps {
 	onTrimDelete?: (id: string) => void;
 	selectedTrimId?: string | null;
 	onSelectTrim?: (id: string | null) => void;
+	onRemoveSilence?: () => void;
+	isRemovingSilence?: boolean;
 	annotationRegions?: AnnotationRegion[];
 	onAnnotationAdded?: (span: Span) => void;
 	onAnnotationSpanChange?: (id: string, span: Span) => void;
@@ -81,6 +85,11 @@ interface TimelineEditorProps {
 	onBlurDelete?: (id: string) => void;
 	selectedBlurId?: string | null;
 	onSelectBlur?: (id: string | null) => void;
+	loupeRegions?: LoupeRegion[];
+	onLoupeSpanChange?: (id: string, span: Span) => void;
+	onLoupeDelete?: (id: string) => void;
+	selectedLoupeId?: string | null;
+	onSelectLoupe?: (id: string | null) => void;
 	speedRegions?: SpeedRegion[];
 	onSpeedAdded?: (span: Span) => void;
 	onSpeedSpanChange?: (id: string, span: Span) => void;
@@ -91,6 +100,9 @@ interface TimelineEditorProps {
 	onAspectRatioChange: (aspectRatio: AspectRatio) => void;
 	videoUrl?: string;
 	showTrimWaveform?: boolean;
+	onToggleTrimWaveform?: (show: boolean) => void;
+	rippleEdit?: boolean;
+	onRippleEditChange?: (enabled: boolean) => void;
 	/** Opens the auto-captions flow. When omitted, the captions button is hidden. */
 	onGenerateCaptions?: () => void;
 	isGeneratingCaptions?: boolean;
@@ -503,7 +515,7 @@ function TimelineAxis({
 
 	return (
 		<div
-			className="h-9 bg-[#0c0d10] border-b border-white/[0.07] relative overflow-hidden select-none"
+			className="h-9 bg-[var(--surface-panel)] border-b border-white/[0.07] relative overflow-hidden select-none"
 			style={{
 				[sideProperty === "right" ? "marginRight" : "marginLeft"]: `${sidebarWidth}px`,
 			}}
@@ -564,14 +576,16 @@ function Timeline({
 	onSelectAnnotation,
 	onSelectBlur,
 	onSelectSpeed,
+	onSelectLoupe,
 	selectedZoomId,
 	selectedTrimId,
 	selectedAnnotationId,
 	selectedBlurId,
 	selectedSpeedId,
+	selectedLoupeId,
 	keyframes = [],
 	videoUrl,
-	showTrimWaveform = false,
+	showTrimWaveform = true,
 }: {
 	items: TimelineRenderItem[];
 	videoDurationMs: number;
@@ -583,11 +597,13 @@ function Timeline({
 	onSelectAnnotation?: (id: string | null) => void;
 	onSelectBlur?: (id: string | null) => void;
 	onSelectSpeed?: (id: string | null) => void;
+	onSelectLoupe?: (id: string | null) => void;
 	selectedZoomId: string | null;
 	selectedTrimId?: string | null;
 	selectedAnnotationId?: string | null;
 	selectedBlurId?: string | null;
 	selectedSpeedId?: string | null;
+	selectedLoupeId?: string | null;
 	keyframes?: { id: string; time: number }[];
 	videoUrl?: string;
 	showTrimWaveform?: boolean;
@@ -749,13 +765,14 @@ function Timeline({
 	const trimItems = items.filter((item) => item.rowId === TRIM_ROW_ID);
 	const annotationItems = items.filter((item) => item.rowId === ANNOTATION_ROW_ID);
 	const blurItems = items.filter((item) => item.rowId === BLUR_ROW_ID);
+	const loupeItems = items.filter((item) => item.rowId === LOUPE_ROW_ID);
 	const speedItems = items.filter((item) => item.rowId === SPEED_ROW_ID);
 
 	return (
 		<div
 			ref={setRefs}
 			style={{ ...style, touchAction: "none" }}
-			className="select-none bg-[#0b0c0f] min-h-[190px] relative cursor-pointer group"
+			className="select-none bg-[var(--surface-base)] min-h-[190px] relative cursor-pointer group"
 			onClick={handleTimelineClick}
 			onPointerDown={handleTimelinePointerDown}
 			onPointerMove={handleTimelinePointerMove}
@@ -778,7 +795,7 @@ function Timeline({
 			<div className="relative h-12 overflow-hidden border-b border-white/10" style={{ marginLeft: sidebarWidth }}>
 				<div
 					data-testid="source-video-clip"
-					className="absolute inset-y-1 flex items-center justify-center gap-2 rounded-lg border border-white/20 bg-[#30343c] text-xs font-medium text-white"
+					className="absolute inset-y-1 flex items-center justify-center gap-2 rounded-lg border border-white/20 bg-[var(--surface-hover)] text-xs font-medium text-white"
 					style={{ left: `${-range.start / Math.max(1, range.end - range.start) * 100}%`, width: `${videoDurationMs / Math.max(1, range.end - range.start) * 100}%` }}
 				>
 					<Clapperboard size={14} /> Source video <span className="text-white/60">{(videoDurationMs / 1000).toFixed(1)}s</span>
@@ -888,6 +905,24 @@ function Timeline({
 					</Item>
 				))}
 			</Row>
+
+			{loupeItems.length > 0 && (
+				<Row id={LOUPE_ROW_ID} isEmpty={false} hint="Glass Loupe">
+					{loupeItems.map((item) => (
+						<Item
+							id={item.id}
+							key={item.id}
+							rowId={item.rowId}
+							span={item.span}
+							isSelected={item.id === selectedLoupeId}
+							onSelect={() => onSelectLoupe?.(item.id)}
+							variant="zoom"
+						>
+							{item.label}
+						</Item>
+					))}
+				</Row>
+			)}
 		</div>
 	);
 }
@@ -913,6 +948,8 @@ export default function TimelineEditor({
 	onTrimDelete,
 	selectedTrimId,
 	onSelectTrim,
+	onRemoveSilence,
+	isRemovingSilence = false,
 	annotationRegions = [],
 	onAnnotationAdded,
 	onAnnotationSpanChange,
@@ -925,6 +962,10 @@ export default function TimelineEditor({
 	onBlurDelete,
 	selectedBlurId,
 	onSelectBlur,
+	loupeRegions = [],
+	onLoupeSpanChange,
+	selectedLoupeId,
+	onSelectLoupe,
 	speedRegions = [],
 	onSpeedAdded,
 	onSpeedSpanChange,
@@ -934,7 +975,10 @@ export default function TimelineEditor({
 	aspectRatio,
 	onAspectRatioChange,
 	videoUrl,
-	showTrimWaveform = false,
+	showTrimWaveform = true,
+	onToggleTrimWaveform,
+	rippleEdit = false,
+	onRippleEditChange,
 	onGenerateCaptions,
 	isGeneratingCaptions = false,
 	captionsLabel,
@@ -1410,8 +1454,16 @@ export default function TimelineEditor({
 			variant: "speed",
 		}));
 
-		return [...zooms, ...trims, ...annotations, ...blurs, ...speeds];
-	}, [zoomRegions, trimRegions, annotationRegions, blurRegions, speedRegions, t]);
+		const loupes: TimelineRenderItem[] = loupeRegions.map((region, index) => ({
+			id: region.id,
+			rowId: LOUPE_ROW_ID,
+			span: { start: region.startMs, end: region.endMs },
+			label: `Loupe ${index + 1} (${region.magnification.toFixed(1)}×)`,
+			variant: "zoom",
+		}));
+
+		return [...zooms, ...trims, ...annotations, ...blurs, ...speeds, ...loupes];
+	}, [zoomRegions, trimRegions, annotationRegions, blurRegions, speedRegions, loupeRegions, t]);
 
 	// Spans that participate in overlap resolution (clampToNeighbours). Annotation
 	// and blur are excluded since they may overlap and shouldn't constrain a drag.
@@ -1447,6 +1499,8 @@ export default function TimelineEditor({
 				onAnnotationSpanChange?.(id, span);
 			} else if (blurRegions.some((r) => r.id === id)) {
 				onBlurSpanChange?.(id, span);
+			} else if (loupeRegions.some((r) => r.id === id)) {
+				onLoupeSpanChange?.(id, span);
 			}
 		},
 		[
@@ -1455,11 +1509,13 @@ export default function TimelineEditor({
 			speedRegions,
 			annotationRegions,
 			blurRegions,
+			loupeRegions,
 			onZoomSpanChange,
 			onTrimSpanChange,
 			onSpeedSpanChange,
 			onAnnotationSpanChange,
 			onBlurSpanChange,
+			onLoupeSpanChange,
 		],
 	);
 
@@ -1531,6 +1587,21 @@ export default function TimelineEditor({
 					>
 						<Scissors className="w-4 h-4" />
 					</Button>
+					{onRemoveSilence && (
+						<Button
+							onClick={onRemoveSilence}
+							disabled={isRemovingSilence}
+							variant="ghost"
+							size="icon"
+							className={cn(
+								"h-7 w-7 rounded-[6px] text-[#a3a3a3] hover:text-[#f5f5f5] hover:bg-[#292929] transition-colors",
+								isRemovingSilence && "animate-pulse text-emerald-400",
+							)}
+							title={t("buttons.removeSilence")}
+						>
+							<AudioWaveform className="w-4 h-4" />
+						</Button>
+					)}
 					<Button
 						onClick={handleAddAnnotation}
 						variant="ghost"
@@ -1580,6 +1651,44 @@ export default function TimelineEditor({
 							title={captionsLabel}
 						>
 							<Captions className="w-4 h-4" />
+						</Button>
+					)}
+					{onToggleTrimWaveform && (
+						<Button
+							type="button"
+							data-testid="timeline-waveform-toggle"
+							aria-pressed={showTrimWaveform}
+							onClick={() => onToggleTrimWaveform(!showTrimWaveform)}
+							variant="ghost"
+							size="sm"
+							className={cn(
+								"h-7 px-2 rounded-lg text-[11px] transition-all",
+								showTrimWaveform
+									? "bg-white/[0.12] text-[#f5f5f5]"
+									: "text-slate-400 hover:text-white hover:bg-white/[0.08]",
+							)}
+							title="Toggle timeline audio waveform"
+						>
+							Waveform
+						</Button>
+					)}
+					{onRippleEditChange && (
+						<Button
+							type="button"
+							data-testid="timeline-ripple-toggle"
+							aria-pressed={rippleEdit}
+							onClick={() => onRippleEditChange(!rippleEdit)}
+							variant="ghost"
+							size="sm"
+							className={cn(
+								"h-7 px-2 rounded-lg text-[11px] transition-all",
+								rippleEdit
+									? "bg-amber-400/20 text-amber-200 border border-amber-400/30"
+									: "text-slate-400 hover:text-white hover:bg-white/[0.08]",
+							)}
+							title="Ripple edit: shift downstream regions when trimming"
+						>
+							Ripple
 						</Button>
 					)}
 				</div>
@@ -1662,11 +1771,13 @@ export default function TimelineEditor({
 						onSelectAnnotation={onSelectAnnotation}
 						onSelectBlur={onSelectBlur}
 						onSelectSpeed={onSelectSpeed}
+						onSelectLoupe={onSelectLoupe}
 						selectedZoomId={selectedZoomId}
 						selectedTrimId={selectedTrimId}
 						selectedAnnotationId={selectedAnnotationId}
 						selectedBlurId={selectedBlurId}
 						selectedSpeedId={selectedSpeedId}
+						selectedLoupeId={selectedLoupeId}
 						keyframes={keyframes}
 						videoUrl={videoUrl}
 						showTrimWaveform={showTrimWaveform}

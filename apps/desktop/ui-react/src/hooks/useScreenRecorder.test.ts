@@ -65,6 +65,84 @@ describe("native Windows recording lifecycle", () => {
   let bridge: Record<string, ReturnType<typeof vi.fn>>;
   let getDisplayMedia: ReturnType<typeof vi.fn>;
 
+  it("clears the countdown immediately on timeout even if native cleanup also hangs", async () => {
+    bridge.recordingCountdownShow = vi.fn(() => new Promise(() => {}));
+    bridge.recordingCountdownHide = vi.fn(() => new Promise(() => {}));
+    const { result } = renderHook(() => useScreenRecorder());
+    await act(async () => {
+      result.current.toggleRecording();
+      await vi.advanceTimersByTimeAsync(5100);
+    });
+    expect(result.current.recording).toBe(false);
+    expect(result.current.countdownValue).toBeNull();
+    expect(bridge.startNativeWindowsRecording).not.toHaveBeenCalled();
+  });
+
+  it("recovers from a countdown window that never responds, then allows a retry", async () => {
+    bridge.recordingCountdownShow = vi.fn(() => new Promise(() => {}));
+    const { result } = renderHook(() => useScreenRecorder());
+    await act(async () => {
+      result.current.toggleRecording();
+      await vi.advanceTimersByTimeAsync(5100);
+    });
+    expect(result.current.recording).toBe(false);
+    expect(result.current.countdownValue).toBeNull();
+    expect(bridge.startNativeWindowsRecording).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining("countdown did not respond"));
+    bridge.recordingCountdownShow.mockResolvedValue({ success: true });
+    await act(async () => {
+      result.current.toggleRecording();
+      await vi.advanceTimersByTimeAsync(3250);
+    });
+    expect(bridge.startNativeWindowsRecording).toHaveBeenCalledOnce();
+  });
+
+  it("never starts capture if the countdown cannot be dismissed", async () => {
+    bridge.recordingCountdownHide = vi.fn(() => new Promise(() => {}));
+    const { result } = renderHook(() => useScreenRecorder());
+    await act(async () => {
+      result.current.toggleRecording();
+      await vi.advanceTimersByTimeAsync(13250);
+    });
+    expect(bridge.startNativeWindowsRecording).not.toHaveBeenCalled();
+    expect(result.current.recording).toBe(false);
+    expect(result.current.countdownValue).toBeNull();
+  });
+
+  it("keeps the stopwatch idle until capture actually starts", async () => {
+    bridge.recordingCountdownShow = vi.fn().mockResolvedValue({ success: true });
+    const { result } = renderHook(() => useScreenRecorder());
+
+    await act(async () => {
+      result.current.toggleRecording();
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    expect(result.current.countdownValue).toBe(3);
+    expect(result.current.recording).toBe(false);
+    expect(result.current.elapsedSeconds).toBe(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_750);
+    });
+
+    expect(bridge.startNativeWindowsRecording).toHaveBeenCalledOnce();
+    expect(result.current.recording).toBe(true);
+  });
+
+  it("a cancelled pending countdown cannot start capture or clear a newer run", async () => {
+    let showOld!: (value: unknown) => void;
+    bridge.recordingCountdownShow = vi.fn().mockImplementationOnce(() => new Promise(resolve => { showOld = resolve; })).mockResolvedValue({ success: true });
+    const { result } = renderHook(() => useScreenRecorder());
+    await act(async () => { result.current.toggleRecording(); await vi.advanceTimersByTimeAsync(10); });
+    await act(async () => result.current.toggleRecording());
+    expect(result.current.recording).toBe(false);
+    await act(async () => { result.current.toggleRecording(); await vi.advanceTimersByTimeAsync(10); });
+    await act(async () => { showOld({ success: true }); await vi.advanceTimersByTimeAsync(3250); });
+    expect(bridge.startNativeWindowsRecording).toHaveBeenCalledOnce();
+    expect(result.current.recording).toBe(true);
+  });
+
   beforeEach(() => {
     vi.useFakeTimers();
     localStorage.clear();
@@ -152,7 +230,7 @@ describe("native Windows recording lifecycle", () => {
       },
     ];
     expect(stopOptions.discard).toBe(false);
-    expect(stopOptions.micAudioData?.byteLength).toBeGreaterThan(0);
+    expect(stopOptions.micAudioData).toBeNull();
     expect(stopOptions.cameraVideoData).toBeNull();
     const [sidecarKind, sidecarChunk, sidecarTimestamp, sidecarSequence] =
       bridge.appendRecordingSidecarChunk.mock.calls[0] as [string, ArrayBuffer, number, number];
@@ -160,6 +238,12 @@ describe("native Windows recording lifecycle", () => {
     expect(sidecarChunk.byteLength).toBeGreaterThan(0);
     expect(Number.isFinite(sidecarTimestamp)).toBe(true);
     expect(sidecarSequence).toBe(0);
+    const micChunk = bridge.appendRecordingSidecarChunk.mock.calls.find(call => call[0] === "mic");
+    expect(micChunk).toBeTruthy();
+    expect((micChunk![1] as ArrayBuffer).byteLength).toBeGreaterThan(0);
+    expect(bridge.stopNativeWindowsRecording.mock.invocationCallOrder[0]).toBeGreaterThan(
+      Math.max(...bridge.appendRecordingSidecarChunk.mock.invocationCallOrder),
+    );
     expect(microphoneTrack.stop).toHaveBeenCalled();
     expect(bridge.switchToEditor).toHaveBeenCalledOnce();
     expect(result.current.recording).toBe(false);
@@ -193,6 +277,102 @@ describe("native Windows recording lifecycle", () => {
     expect(bridge.switchToEditor).toHaveBeenCalledOnce();
     expect(result.current.finalizing).toBe(false);
     expect(result.current.recording).toBe(false);
+  });
+
+  it("waits for the final streamed microphone write before native finalization", async () => {
+    let finishMicrophone!: () => void;
+    bridge.appendRecordingSidecarChunk.mockImplementation((kind: string) => kind === "mic"
+      ? new Promise(resolve => { finishMicrophone = () => resolve({ success: true }); })
+      : Promise.resolve({ success: true }));
+    const { result } = renderHook(() => useScreenRecorder());
+    await act(async () => { result.current.toggleRecording(); await vi.advanceTimersByTimeAsync(3250); });
+    await act(async () => result.current.toggleRecording());
+    expect(result.current.finalizing).toBe(true);
+    expect(bridge.stopNativeWindowsRecording).not.toHaveBeenCalled();
+    await act(async () => finishMicrophone());
+    expect(bridge.stopNativeWindowsRecording).toHaveBeenCalledOnce();
+    expect(bridge.switchToEditor).toHaveBeenCalledOnce();
+  });
+
+  it("retakes the same capture source after discarding and starts a new countdown", async () => {
+    bridge.openSourceSelector = vi.fn();
+    const { result } = renderHook(() => useScreenRecorder());
+    await act(async () => { result.current.toggleRecording(); await vi.advanceTimersByTimeAsync(3250); });
+    await act(async () => { result.current.restartRecording(); await vi.advanceTimersByTimeAsync(3250); });
+    expect(bridge.stopNativeWindowsRecording).toHaveBeenCalledWith(expect.objectContaining({ discard: true }));
+    expect(bridge.startNativeWindowsRecording).toHaveBeenCalledTimes(2);
+    expect(bridge.openSourceSelector).not.toHaveBeenCalled();
+    expect(bridge.switchToEditor).not.toHaveBeenCalled();
+    expect(result.current.recording).toBe(true);
+  });
+
+  it("keeps the recording active when discard fails and does not start another capture", async () => {
+    bridge.stopNativeWindowsRecording.mockResolvedValue({ success: false, error: "Capture still active" });
+    const { result } = renderHook(() => useScreenRecorder());
+    await act(async () => { result.current.toggleRecording(); await vi.advanceTimersByTimeAsync(3250); });
+    await act(async () => { result.current.restartRecording(); await vi.advanceTimersByTimeAsync(3250); });
+    expect(bridge.startNativeWindowsRecording).toHaveBeenCalledOnce();
+    expect(result.current.recording).toBe(true);
+    expect(result.current.finalizing).toBe(false);
+    expect(toastError).toHaveBeenCalledWith("Capture still active");
+    expect(bridge.switchToEditor).not.toHaveBeenCalled();
+  });
+
+  it("recovers the toolbar when opening the saved recording in the editor fails", async () => {
+    bridge.switchToEditor.mockResolvedValue({ success: false, error: "Editor unavailable" });
+    const { result } = renderHook(() => useScreenRecorder());
+    await act(async () => { result.current.toggleRecording(); await vi.advanceTimersByTimeAsync(3250); });
+    await act(async () => { result.current.toggleRecording(); });
+    expect(bridge.setCurrentRecordingSession).toHaveBeenCalledWith(expect.objectContaining({ screenVideoPath: "C:/recording.mp4" }));
+    expect(result.current.recording).toBe(false);
+    expect(result.current.finalizing).toBe(false);
+    expect(bridge.hudOverlayShow).toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith("Editor unavailable");
+  });
+
+  it("shows opening-editor progress and recovers if the saved-take handoff stalls", async () => {
+    bridge.switchToEditor.mockReturnValue(new Promise(() => {}));
+    const { result } = renderHook(() => useScreenRecorder());
+    await act(async () => { result.current.toggleRecording(); await vi.advanceTimersByTimeAsync(3250); });
+    await act(async () => { result.current.toggleRecording(); });
+    expect(result.current.finalizing).toBe(true);
+    expect(result.current.openingEditor).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(15001); });
+    expect(result.current.finalizing).toBe(false);
+    expect(result.current.openingEditor).toBe(false);
+    expect(result.current.recording).toBe(false);
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining("The recording is saved"));
+    expect(bridge.hudOverlayShow).toHaveBeenCalled();
+  });
+
+  it("freezes screen capture before draining webcam writes so Saving cannot add a screen-only tail", async () => {
+    let finishWrite!: (value: unknown) => void;
+    bridge.appendRecordingSidecarChunk.mockReturnValue(new Promise(resolve => { finishWrite = resolve; }));
+    const { result } = renderHook(() => useScreenRecorder());
+    await act(async () => { result.current.toggleRecording(); await vi.advanceTimersByTimeAsync(3250); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); result.current.toggleRecording(); });
+    expect(bridge.pauseNativeWindowsRecording).toHaveBeenCalledOnce();
+    expect(bridge.pauseNativeWindowsRecording.mock.invocationCallOrder[0]).toBeLessThan(bridge.appendRecordingSidecarChunk.mock.invocationCallOrder[0]);
+    expect(bridge.stopNativeWindowsRecording).not.toHaveBeenCalled();
+    const stoppedAt = result.current.elapsedSeconds;
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(result.current.elapsedSeconds).toBe(stoppedAt);
+    expect(result.current.finalizing).toBe(true);
+    await act(async () => { finishWrite({ success: true }); });
+    expect(bridge.stopNativeWindowsRecording).toHaveBeenCalledOnce();
+    expect(bridge.setCurrentRecordingSession).toHaveBeenCalledWith(expect.objectContaining({ durationMs: 2250 }));
+  });
+
+  it("does not stop sidecars when freezing screen capture fails", async () => {
+    bridge.pauseNativeWindowsRecording.mockResolvedValue({ success: false, error: "Screen could not freeze" });
+    const { result } = renderHook(() => useScreenRecorder());
+    await act(async () => { result.current.toggleRecording(); await vi.advanceTimersByTimeAsync(3250); });
+    await act(async () => { result.current.toggleRecording(); });
+    expect(FakeRecorder.instances.every(recorder => recorder.state === "recording")).toBe(true);
+    expect(bridge.stopNativeWindowsRecording).not.toHaveBeenCalled();
+    expect(result.current.recording).toBe(true);
+    expect(result.current.finalizing).toBe(false);
+    expect(toastError).toHaveBeenCalledWith("Screen could not freeze");
   });
 
   it("shows a picker failure and clears pending auto-start without recording", async () => {

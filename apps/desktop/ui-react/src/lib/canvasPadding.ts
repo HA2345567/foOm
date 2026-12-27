@@ -1,4 +1,12 @@
-import { computeCompositeLayout, getWebcamLayoutPresetDefinition } from "./compositeLayout";
+import {
+  computeCompositeLayout,
+  getWebcamLayoutPresetDefinition,
+  resolveCameraLayoutAtTime,
+  type ActiveCameraLayoutConfig,
+  type Size,
+  type WebcamCompositeLayout,
+} from "./compositeLayout";
+import type { CameraLayoutRegion } from "@/components/video-editor/types";
 
 export const paddingSides = ["top", "right", "bottom", "left"] as const;
 export type PaddingEdges = Record<(typeof paddingSides)[number], number>;
@@ -25,7 +33,7 @@ export function layoutWithPadding(
   edges?: PaddingEdges,
 ) {
   const { width, height } = params.canvasSize;
-  if (params.layoutPreset === "vertical-stack") return computeCompositeLayout(params);
+  if (params.layoutPreset === "vertical-stack" || params.layoutPreset === "camera-only") return computeCompositeLayout(params);
   const { top, bottom, left, right } = edges ?? uniformPadding(padding);
   // Preserve the framing scale of existing projects: 50 produces 10% inset per edge.
   const maxContentSize = {
@@ -34,13 +42,68 @@ export function layoutWithPadding(
   };
   const layout = computeCompositeLayout({ ...params, maxContentSize });
   if (!layout) return null;
-  const dx = width * (left - right) / 1000;
-  const dy = height * (top - bottom) / 1000;
+  const dx = (width * (left - right)) / 1000;
+  const dy = (height * (top - bottom)) / 1000;
   layout.screenRect.x += dx;
   layout.screenRect.y += dy;
-  if (layout.webcamRect && getWebcamLayoutPresetDefinition(params.layoutPreset).transform.type !== "overlay") {
+  if (
+    layout.webcamRect &&
+    getWebcamLayoutPresetDefinition(params.layoutPreset).transform.type !== "overlay"
+  ) {
     layout.webcamRect.x += dx;
     layout.webcamRect.y += dy;
   }
   return layout;
+}
+
+/**
+ * Resolve timeline-keyframed camera layout with padding, matching `layoutWithPadding`
+ * semantics for both preview and export.
+ */
+export function resolveCameraLayoutWithPadding(params: {
+  regions?: readonly CameraLayoutRegion[];
+  timeMs: number;
+  fallback: ActiveCameraLayoutConfig;
+  canvasSize: Size;
+  screenSize: Size;
+  webcamSize?: Size | null;
+  padding: number;
+  edges?: PaddingEdges;
+}): {
+  activeConfig: ActiveCameraLayoutConfig;
+  layout: WebcamCompositeLayout | null;
+} {
+  const { regions, timeMs, fallback, canvasSize, screenSize, webcamSize, padding, edges } = params;
+  const { width, height } = canvasSize;
+  const { top, bottom, left, right } = edges ?? uniformPadding(padding);
+  const maxContentSize = {
+    width: width * (1 - (left + right) / 500),
+    height: height * (1 - (top + bottom) / 500),
+  };
+  const resolved = resolveCameraLayoutAtTime({
+    regions,
+    timeMs,
+    fallback,
+    canvasSize,
+    maxContentSize,
+    screenSize,
+    webcamSize,
+  });
+  if (!resolved.layout) return resolved;
+
+  const activePreset = resolved.activeConfig.layoutPreset;
+  if (activePreset !== "vertical-stack" && activePreset !== "camera-only") {
+    const dx = (width * (left - right)) / 1000;
+    const dy = (height * (top - bottom)) / 1000;
+    resolved.layout.screenRect.x += dx;
+    resolved.layout.screenRect.y += dy;
+    if (
+      resolved.layout.webcamRect &&
+      getWebcamLayoutPresetDefinition(activePreset).transform.type !== "overlay"
+    ) {
+      resolved.layout.webcamRect.x += dx;
+      resolved.layout.webcamRect.y += dy;
+    }
+  }
+  return resolved;
 }

@@ -1,6 +1,6 @@
 /**
  * @file AutoZoomEditor.tsx
- * @description Post-Recording Editor Component for foOom Screen Recorder.
+ * @description Post-Recording Editor Component for foOm Screen Recorder.
  *
  * Fixes:
  * - FIX 1: Passes result.keyframeLog directly into generateZoomKeyframes() for pixel-perfect export.
@@ -25,7 +25,7 @@ import {
   VolumeX,
   Subtitles,
   Share2,
-} from "lucide-react";
+} from "@/components/icons/MacIcons";
 import { RecordingResult } from "../hooks/useScreenRecording";
 import {
   generateZoomKeyframes,
@@ -83,7 +83,7 @@ export function mimeToExtension(mimeType: string, fallback: string = "webm"): st
 
 export function makeFilename(title: string, ext: string): string {
   const sanitized = title.trim().replace(/[^a-zA-Z0-9_-]/g, "_");
-  const base = sanitized.length > 0 ? sanitized : "foOom_Recording";
+  const base = sanitized.length > 0 ? sanitized : "foOm_Recording";
   const timestamp = new Date().toISOString().slice(0, 10);
   return `${base}_${timestamp}.${ext}`;
 }
@@ -205,13 +205,13 @@ export const AutoZoomEditor: React.FC<AutoZoomEditorProps> = ({ recordingResult,
 
   const handleDownloadExport = async () => {
     const ext = mimeToExtension(recordingResult.mimeType, "webm");
-    const filename = makeFilename("foOom_Demo", ext);
+    const filename = makeFilename("foOm_Demo", ext);
     await triggerDownload(recordingResult.blob, filename);
   };
 
   const handleDownloadRaw = async () => {
     const ext = mimeToExtension(recordingResult.mimeType, "webm");
-    const filename = makeFilename("foOom_Raw_Original", ext);
+    const filename = makeFilename("foOm_Raw_Original", ext);
     await triggerDownload(recordingResult.blob, filename);
   };
 
@@ -231,7 +231,7 @@ export const AutoZoomEditor: React.FC<AutoZoomEditorProps> = ({ recordingResult,
         <div className="flex items-center justify-between z-10">
           <div className="flex items-center gap-2">
             <span className="font-extrabold text-xl bg-gradient-to-r from-orange-400 to-rose-500 bg-clip-text text-transparent">
-              foOom Editor
+              foOm Editor
             </span>
             <span className="text-xs px-2.5 py-0.5 rounded-full bg-white/10 text-neutral-300 font-mono">
               {Math.round(recordingResult.durationMs / 1000)}s
@@ -260,12 +260,12 @@ export const AutoZoomEditor: React.FC<AutoZoomEditorProps> = ({ recordingResult,
             ref={canvasRef}
             width={1920}
             height={1080}
-            className="max-h-full max-w-full aspect-video rounded-2xl shadow-2xl border border-white/10"
+            className="max-h-full max-w-full aspect-video rounded-xl shadow-2xl border border-white/10"
           />
         </div>
 
         {/* Bottom Timeline Controls */}
-        <div className="bg-neutral-900/90 backdrop-blur-xl border border-white/10 p-4 rounded-2xl flex flex-col gap-3">
+        <div className="bg-neutral-900/90 backdrop-blur-xl border border-white/10 p-4 rounded-xl flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <button

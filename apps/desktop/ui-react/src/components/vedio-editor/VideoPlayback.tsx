@@ -1,3 +1,4 @@
+import { cameraFaceCrop } from "@/lib/cameraFaceTrack";
 import type { PaddingEdges } from "@/lib/canvasPadding";
 import {
 	Application,
@@ -22,6 +23,7 @@ import {
 import {
 	getWebcamLayoutCssBoxShadow,
 	reactiveWebcamScale,
+	isPanelWebcamLayout,
 	type Size,
 	type StyledRenderRect,
 	type WebcamLayoutPreset,
@@ -42,6 +44,7 @@ import {
 } from "@/lib/cursor/nativeCursor";
 import { classifyWallpaper, DEFAULT_WALLPAPER, resolveImageWallpaperUrl } from "@/lib/wallpaper";
 import { getCssClipPath } from "@/lib/webcamMaskShapes";
+import { applyForegroundMask, copyForegroundMask, createWebcamCutoutSegmenter } from "@/lib/webcamCutout";
 import type { CursorRecordingData } from "@/native/contracts";
 import {
 	type AspectRatio,
@@ -49,21 +52,27 @@ import {
 	getNativeAspectRatioValue,
 } from "@/utils/aspectRatioUtils";
 import { AnnotationOverlay } from "./AnnotationOverlay";
+import { getActiveLoupeRegions, renderLoupeRegions } from "@/lib/loupeRenderer";
+import { buildWebcamFilterString, type LoupeRegion, type WebcamColorGrading } from "./types";
 import {
 	DEFAULT_CURSOR_SETTINGS,
+	DEFAULT_EDITOR_APPEARANCE_SETTINGS,
 	DEFAULT_EDITOR_LAYOUT_SETTINGS,
 	DEFAULT_SOURCE_DIMENSIONS,
 } from "./editorDefaults";
 import {
 	type AnnotationRegion,
 	type BlurData,
+	type CameraLayoutRegion,
 	type CursorTelemetryPoint,
 	computeRotation3DContainScale,
 	DEFAULT_ROTATION_3D,
 	getZoomScale,
 	isRotation3DIdentity,
 	lerpRotation3D,
+	ROTATION_3D_PRESETS,
 	rotation3DPerspective,
+	type Rotation3DPreset,
 	type SpeedRegion,
 	type TrimRegion,
 	type ZoomFocus,
@@ -87,6 +96,7 @@ import {
 	applyZoomTransform,
 	computeFocusFromTransform,
 	computeZoomTransform,
+	plannedZoomTransform,
 	createMotionBlurState,
 	type MotionBlurState,
 } from "./videoPlayback/zoomTransform";
@@ -97,9 +107,14 @@ interface VideoPlaybackProps {
 	webcamLayoutPreset: WebcamLayoutPreset;
 	webcamMaskShape?: import("./types").WebcamMaskShape;
 	webcamMirrored?: boolean;
+	webcamColorGrading?: WebcamColorGrading;
+	webcamFaceTrack?: import("@/lib/cameraFaceTrack").CameraFaceSample[];
 	webcamReactiveZoom?: boolean;
 	webcamSizePreset?: WebcamSizePreset;
 	webcamPosition?: { cx: number; cy: number } | null;
+	cameraLayoutRegions?: CameraLayoutRegion[];
+	threeDRotationPreset?: Rotation3DPreset | null;
+	threeDReflection?: number;
 	onWebcamPositionChange?: (position: { cx: number; cy: number }) => void;
 	onWebcamPositionDragEnd?: () => void;
 	onDurationChange: (duration: number) => void;
@@ -108,6 +123,11 @@ interface VideoPlaybackProps {
 	onPlayStateChange: (playing: boolean) => void;
 	onError: (error: string) => void;
 	wallpaper?: string;
+	backgroundOpacity?: number;
+	backgroundFit?: "cover" | "contain" | "fill";
+	frameBorderWidth?: number;
+	frameBorderColor?: string;
+	frameBorderOpacity?: number;
 	zoomRegions: ZoomRegion[];
 	selectedZoomId: string | null;
 	onSelectZoom: (id: string | null) => void;
@@ -127,6 +147,7 @@ interface VideoPlaybackProps {
 	aspectRatio: AspectRatio;
 	cursorRecordingData?: CursorRecordingData | null;
 	annotationRegions?: AnnotationRegion[];
+	loupeRegions?: LoupeRegion[];
 	selectedAnnotationId?: string | null;
 	onSelectAnnotation?: (id: string | null) => void;
 	onAnnotationPositionChange?: (id: string, position: { x: number; y: number }) => void;
@@ -225,9 +246,14 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			webcamLayoutPreset,
 			webcamMaskShape,
 			webcamMirrored = false,
+			webcamColorGrading,
+            webcamFaceTrack,
 			webcamReactiveZoom = true,
 			webcamSizePreset,
 			webcamPosition,
+			cameraLayoutRegions = [],
+			threeDRotationPreset = null,
+			threeDReflection = 0,
 			onWebcamPositionChange,
 			onWebcamPositionDragEnd,
 			onDurationChange,
@@ -236,6 +262,11 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			onPlayStateChange,
 			onError,
 			wallpaper,
+			backgroundOpacity = 1,
+			backgroundFit = "cover",
+			frameBorderWidth = 0,
+			frameBorderColor = "#ffffff",
+			frameBorderOpacity = 0.25,
 			zoomRegions,
 			selectedZoomId,
 			onSelectZoom,
@@ -246,7 +277,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			shadowIntensity = 0,
 			showBlur,
 			motionBlurAmount = 0,
-			borderRadius = 0,
+			borderRadius = DEFAULT_EDITOR_APPEARANCE_SETTINGS.borderRadius,
 			padding = DEFAULT_EDITOR_LAYOUT_SETTINGS.padding,
 			paddingEdges,
 			cropRegion,
@@ -255,6 +286,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			aspectRatio,
 			cursorRecordingData,
 			annotationRegions = [],
+			loupeRegions = [],
 			selectedAnnotationId,
 			onSelectAnnotation,
 			onAnnotationPositionChange,
@@ -282,8 +314,26 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 		const videoRef = useRef<HTMLVideoElement | null>(null);
 		const supplementalAudioRef = useRef<HTMLAudioElement | null>(null);
 		const webcamVideoRef = useRef<HTMLVideoElement | null>(null);
+		const webcamCutoutCanvasRef = useRef<HTMLCanvasElement | null>(null);
+		const webcamCutoutFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
+		const webcamCutoutMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
+		const [webcamCutoutReady, setWebcamCutoutReady] = useState(false);
+		const [activeWebcamCutout, setActiveWebcamCutout] = useState(webcamLayoutPreset === "camera-cutout");
+		const cameraLayoutRegionsRef = useRef<CameraLayoutRegion[]>(cameraLayoutRegions);
+		cameraLayoutRegionsRef.current = cameraLayoutRegions;
+		const activeLayoutPresetRef = useRef<WebcamLayoutPreset>(webcamLayoutPreset);
+		const threeDRotationPresetRef = useRef<Rotation3DPreset | null>(threeDRotationPreset);
+		threeDRotationPresetRef.current = threeDRotationPreset;
+		const threeDReflectionRef = useRef<number>(threeDReflection);
+		threeDReflectionRef.current = threeDReflection;
+		const onErrorRef = useRef(onError);
+		onErrorRef.current = onError;
+		const lastLayoutTimeMsRef = useRef<number>(-1);
+		const screenVisibleRef = useRef(true);
 		const webcamWrapperRef = useRef<HTMLDivElement | null>(null);
-		const webcamReactiveZoomRef = useRef(webcamReactiveZoom);
+		const webcamFaceTrackRef = useRef(webcamFaceTrack);
+        webcamFaceTrackRef.current = webcamFaceTrack;
+        const webcamReactiveZoomRef = useRef(webcamReactiveZoom);
 		const webcamLayoutPresetRef = useRef(webcamLayoutPreset);
 		const webcamPositionRef = useRef(webcamPosition);
 		const containerRef = useRef<HTMLDivElement | null>(null);
@@ -617,9 +667,13 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 				webcamSizePreset,
 				webcamPosition,
 				webcamMaskShape,
+				cameraLayoutRegions,
+				timeMs: currentTimeRef.current,
 			});
 
 			if (result) {
+				if (videoContainerRef.current) videoContainerRef.current.visible = result.screenVisible;
+				screenVisibleRef.current = result.screenVisible;
 				stageSizeRef.current = result.stageSize;
 				videoSizeRef.current = result.videoSize;
 				baseScaleRef.current = result.baseScale;
@@ -627,6 +681,8 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 				baseMaskRef.current = result.maskRect;
 				borderRadiusRef.current = result.maskBorderRadius;
 				cropBoundsRef.current = result.cropBounds;
+				activeLayoutPresetRef.current = result.activeLayoutPreset ?? webcamLayoutPreset;
+				setActiveWebcamCutout(result.webcamCutout);
 				setWebcamLayout(result.webcamRect);
 
 				// Reset camera container to identity
@@ -650,6 +706,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			webcamLayoutPreset,
 			webcamSizePreset,
 			webcamPosition,
+			cameraLayoutRegions,
 			webcamMaskShape,
 		]);
 
@@ -914,7 +971,9 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			// so a stale shrink doesn't linger while the ticker isn't updating it.
 			if (
 				webcamWrapperRef.current &&
-				(!webcamReactiveZoom || webcamLayoutPreset !== "picture-in-picture")
+				(!webcamReactiveZoom ||
+					(activeLayoutPresetRef.current !== "picture-in-picture" &&
+						activeLayoutPresetRef.current !== "camera-cutout"))
 			) {
 				webcamWrapperRef.current.style.transform = "";
 			}
@@ -1076,6 +1135,9 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 				}
 
 				appRef.current = app;
+				app.canvas.style.display = "block";
+				app.canvas.style.position = "absolute";
+				app.canvas.style.inset = "0";
 				container.appendChild(app.canvas);
 
 				// Camera container - this will be scaled/positioned for zoom
@@ -1105,7 +1167,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 				setPixiReady(true);
 			})().catch((error) => {
 				console.error("[VideoPlayback] Preview initialization failed:", error);
-				if (mounted) onError("Could not initialize video preview. Try reopening the clip.");
+				if (mounted) onErrorRef.current("Could not initialize video preview. Try reopening the clip.");
 			});
 
 			return () => {
@@ -1292,6 +1354,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			video.addEventListener("ended", handlePause);
 			video.addEventListener("seeked", handleSeeked);
 			video.addEventListener("seeking", handleSeeking);
+			const timeUpdateRafRef = timeUpdateAnimationRef;
 
 			return () => {
 				video.removeEventListener("play", handlePlay);
@@ -1300,8 +1363,8 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 				video.removeEventListener("seeked", handleSeeked);
 				video.removeEventListener("seeking", handleSeeking);
 
-				if (timeUpdateAnimationRef.current) {
-					cancelAnimationFrame(timeUpdateAnimationRef.current);
+				if (timeUpdateRafRef.current) {
+					cancelAnimationFrame(timeUpdateRafRef.current);
 				}
 
 				if (videoSprite) {
@@ -1360,6 +1423,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 					motionBlurFilter: motionBlurFilterRef.current,
 					stageSize: stageSizeRef.current,
 					baseMask: baseMaskRef.current,
+					viewport: isPanelWebcamLayout(activeLayoutPresetRef.current) ? baseMaskRef.current : undefined,
 					zoomScale: state.scale,
 					zoomProgress: state.progress,
 					focusX: targetFocus.cx,
@@ -1381,10 +1445,26 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 
 				// Scale the PiP webcam inversely with the (eased) zoom, anchored to the docked
 				// corner (bottom-right by default) so it stays flush instead of drifting to center.
+
+                const faceVideo = webcamVideoRef.current;
+                const faceWrapper = webcamWrapperRef.current;
+                if (faceVideo && faceWrapper && faceVideo.videoWidth && faceVideo.videoHeight) {
+                    const crop = cameraFaceCrop(faceVideo.videoWidth, faceVideo.videoHeight,
+                        faceWrapper.clientWidth, faceWrapper.clientHeight, webcamFaceTrackRef.current, currentTimeRef.current);
+                    const x = faceVideo.videoWidth > crop.width ? crop.x / (faceVideo.videoWidth - crop.width) : .5;
+                    const y = faceVideo.videoHeight > crop.height ? crop.y / (faceVideo.videoHeight - crop.height) : .5;
+                    faceVideo.style.objectPosition = `${x * 100}% ${y * 100}%`;
+                    if (webcamCutoutCanvasRef.current) {
+                        webcamCutoutCanvasRef.current.style.objectFit = "cover";
+                        webcamCutoutCanvasRef.current.style.objectPosition = `${x * 100}% ${y * 100}%`;
+                    }
+                }
 				const webcamWrapper = webcamWrapperRef.current;
 				if (webcamWrapper) {
+					const activeCamPreset = activeLayoutPresetRef.current;
 					const reactive =
-						webcamReactiveZoomRef.current && webcamLayoutPresetRef.current === "picture-in-picture";
+						webcamReactiveZoomRef.current &&
+						(activeCamPreset === "picture-in-picture" || activeCamPreset === "camera-cutout");
 					const factor = reactive ? reactiveWebcamScale(state.appliedScale) : 1;
 					if (factor < 1) {
 						const pos = webcamPositionRef.current;
@@ -1402,6 +1482,13 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			let lastTransformIsIdentity = true;
 			let lastPerspectiveValue = 0;
 			const ticker = () => {
+				if (
+					cameraLayoutRegionsRef.current.length > 0 &&
+					Math.abs(currentTimeRef.current - lastLayoutTimeMsRef.current) > 1
+				) {
+					lastLayoutTimeMsRef.current = currentTimeRef.current;
+					layoutVideoContentRef.current?.();
+				}
 				const { region, strength, blendedScale, rotation3D, transition } = findDominantRegion(
 					zoomRegionsRef.current,
 					currentTimeRef.current,
@@ -1478,6 +1565,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 						const startTransform = computeZoomTransform({
 							stageSize: stageSizeRef.current,
 							baseMask: baseMaskRef.current,
+					viewport: isPanelWebcamLayout(activeLayoutPresetRef.current) ? baseMaskRef.current : undefined,
 							zoomScale: transition.startScale,
 							zoomProgress: 1,
 							focusX: transition.startFocus.cx,
@@ -1486,6 +1574,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 						const endTransform = computeZoomTransform({
 							stageSize: stageSizeRef.current,
 							baseMask: baseMaskRef.current,
+					viewport: isPanelWebcamLayout(activeLayoutPresetRef.current) ? baseMaskRef.current : undefined,
 							zoomScale: transition.endScale,
 							zoomProgress: 1,
 							focusX: transition.endFocus.cx,
@@ -1504,6 +1593,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 						targetFocus = computeFocusFromTransform({
 							stageSize: stageSizeRef.current,
 							baseMask: baseMaskRef.current,
+					viewport: isPanelWebcamLayout(activeLayoutPresetRef.current) ? baseMaskRef.current : undefined,
 							zoomScale: interpolatedTransform.scale,
 							x: interpolatedTransform.x,
 							y: interpolatedTransform.y,
@@ -1525,6 +1615,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 				const projectedTransform = computeZoomTransform({
 					stageSize: stageSizeRef.current,
 					baseMask: baseMaskRef.current,
+					viewport: isPanelWebcamLayout(activeLayoutPresetRef.current) ? baseMaskRef.current : undefined,
 					zoomScale: state.scale,
 					zoomProgress: state.progress,
 					focusX: state.focusX,
@@ -1541,7 +1632,15 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 				let appliedScale: number;
 				let appliedX: number;
 				let appliedY: number;
-				if (!animating || prevMs === null || dtMs <= 0 || dtMs > 80) {
+				const planned = !shouldShowUnzoomedView && !isPreviewingZoomRef.current
+					? plannedZoomTransform(zoomRegionsRef.current, nowMs, region, {
+						stageSize: stageSizeRef.current, baseMask: baseMaskRef.current,
+					}, cropRegionRef.current ?? { x: 0, y: 0, width: 1, height: 1 })
+					: null;
+				if (planned) {
+					resetZoomSpring(zoomSpringRef.current, planned);
+					({ scale: appliedScale, x: appliedX, y: appliedY } = planned);
+				} else if (!animating || prevMs === null || dtMs <= 0 || dtMs > 80) {
 					resetZoomSpring(zoomSpringRef.current, projectedTransform);
 					appliedScale = projectedTransform.scale;
 					appliedX = projectedTransform.x;
@@ -1619,7 +1718,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 					resetNativeCursorMotionBlurState(nativeCursorMotionBlurStateRef.current);
 				};
 				if (nativeCursorImage) {
-					if (hasNativeCursorRecordingRef.current && showCursorRef.current) {
+					if (screenVisibleRef.current && hasNativeCursorRecordingRef.current && showCursorRef.current) {
 						const timeMs = currentTimeRef.current; // already in ms
 						const frame = resolveInterpolatedNativeCursorFrame(
 							cursorRecordingDataRef.current,
@@ -1749,10 +1848,18 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 				const composite3D = composite3DRef.current;
 				const outerWrapper = outerWrapperRef.current;
 				if (composite3D && outerWrapper) {
+					const baseRot = threeDRotationPresetRef.current
+						? ROTATION_3D_PRESETS[threeDRotationPresetRef.current]
+						: DEFAULT_ROTATION_3D;
 					const effectiveRotation =
-						region && targetProgress > 0 && !shouldShowUnzoomedView
-							? lerpRotation3D(DEFAULT_ROTATION_3D, rotation3D, targetProgress)
-							: DEFAULT_ROTATION_3D;
+						region && targetProgress > 0 && !shouldShowUnzoomedView && !isRotation3DIdentity(rotation3D)
+							? lerpRotation3D(baseRot, rotation3D, targetProgress)
+							: baseRot;
+					const reflectionOpacity = Math.min(1, Math.max(0, threeDReflectionRef.current)) * 0.45;
+					(composite3D.style as CSSStyleDeclaration & { webkitBoxReflect?: string }).webkitBoxReflect =
+						reflectionOpacity > 0.01
+							? `below 8px linear-gradient(to bottom, rgba(255,255,255,0) 45%, rgba(255,255,255,${reflectionOpacity.toFixed(3)}))`
+							: "";
 					const isIdentity = isRotation3DIdentity(effectiveRotation);
 					if (isIdentity) {
 						if (!lastTransformIsIdentity) {
@@ -1873,6 +1980,84 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			};
 		}, [resolvedWebcamSrc]);
 
+		const hasCutoutLayout =
+			webcamLayoutPreset === "camera-cutout" ||
+			cameraLayoutRegions.some((region) => region.layoutPreset === "camera-cutout");
+
+		useEffect(() => {
+			const video = webcamVideoRef.current;
+			const output = webcamCutoutCanvasRef.current;
+			if (!hasCutoutLayout || !video || !output || !resolvedWebcamSrc) {
+				setWebcamCutoutReady(false);
+				return;
+			}
+
+			let disposed = false;
+			let callbackId: number | null = null;
+			let lastTimestampMs = -1;
+			let segmenter: Awaited<ReturnType<typeof createWebcamCutoutSegmenter>> | null = null;
+			const frameCanvas = (webcamCutoutFrameCanvasRef.current ??= document.createElement("canvas"));
+			const maskCanvas = (webcamCutoutMaskCanvasRef.current ??= document.createElement("canvas"));
+			const processFrame = async () => {
+				if (disposed || !segmenter || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+				const timestamp = Math.max(Math.round(video.currentTime * 1000), lastTimestampMs + 1);
+				lastTimestampMs = timestamp;
+				try {
+					segmenter.segmentForVideo(video, timestamp, (result) => {
+						try {
+							const mask = result.confidenceMasks?.[0];
+							if (!mask || disposed) return;
+							applyForegroundMask(
+							frameCanvas,
+							maskCanvas,
+							video,
+							copyForegroundMask(mask),
+						);
+						output.width = video.videoWidth;
+						output.height = video.videoHeight;
+						const context = output.getContext("2d");
+						context?.clearRect(0, 0, output.width, output.height);
+						context?.drawImage(frameCanvas, 0, 0, output.width, output.height);
+						setWebcamCutoutReady(true);
+						} catch (error) {
+							console.warn("[VideoPlayback] camera cutout preview failed:", error);
+						} finally {
+							result.close();
+						}
+					});
+				} catch (error) {
+					console.warn("[VideoPlayback] camera cutout segmentation failed:", error);
+				}
+			};
+			const scheduleFrame = () => {
+				if (disposed || typeof video.requestVideoFrameCallback !== "function") return;
+				callbackId = video.requestVideoFrameCallback(() => {
+					void processFrame().finally(scheduleFrame);
+				});
+			};
+			const start = async () => {
+				try {
+					segmenter = await createWebcamCutoutSegmenter();
+					if (disposed) {
+						segmenter.close();
+						return;
+					}
+					if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) void processFrame();
+					scheduleFrame();
+				} catch (error) {
+					console.warn("[VideoPlayback] camera cutout model unavailable:", error);
+				}
+			};
+			void start();
+			return () => {
+				disposed = true;
+				if (callbackId !== null && typeof video.cancelVideoFrameCallback === "function") {
+					video.cancelVideoFrameCallback(callbackId);
+				}
+				segmenter?.close();
+			};
+		}, [hasCutoutLayout, resolvedWebcamSrc]);
+
 		useEffect(() => {
 			const webcamVideo = webcamVideoRef.current;
 			if (!webcamVideo || !resolvedWebcamSrc) {
@@ -1953,9 +2138,12 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 		return (
 			<div
 				ref={outerWrapperRef}
-				className="relative rounded-sm overflow-hidden"
+				className="relative overflow-hidden rounded-[18px] border border-white/10 bg-black/20"
 				style={{
 					width: "100%",
+					height: "100%",
+					maxWidth: "100%",
+					maxHeight: "100%",
 					aspectRatio: formatAspectRatioForCSS(
 						aspectRatio,
 						aspectRatio === "native"
@@ -1970,9 +2158,11 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 			>
 				{/* Background always renders as a DOM element so it can be blurred. */}
 				<div
-					className="absolute inset-0 bg-cover bg-center"
+					className="absolute inset-0 bg-center bg-no-repeat"
 					style={{
 						...backgroundStyle,
+						opacity: Math.max(0, Math.min(1, backgroundOpacity)),
+						backgroundSize: backgroundFit === "fill" ? "100% 100%" : backgroundFit,
 						filter: showBlur ? "blur(2px)" : "none",
 					}}
 				/>
@@ -1982,6 +2172,11 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 					style={{
 						transformStyle: "preserve-3d",
 						transformOrigin: "center center",
+						...(frameBorderWidth > 0
+							? {
+									boxShadow: `inset 0 0 0 ${frameBorderWidth}px ${frameBorderColor}`,
+								}
+							: {}),
 					}}
 				>
 					<div
@@ -2021,11 +2216,17 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 						crossOrigin="anonymous"
 										className={`w-full h-full object-cover ${webcamLayoutPreset === "picture-in-picture" ? "cursor-grab active:cursor-grabbing" : "pointer-events-none"}`}
 										style={{
+											objectFit: webcamLayout?.fit ?? "cover",
 											borderRadius: useClipPath ? 0 : (webcamLayout?.borderRadius ?? 0),
 											clipPath: clipPath ?? undefined,
 											boxShadow: useClipPath ? "none" : webcamCssBoxShadow,
 											backgroundColor: "#000",
 											transform: webcamMirrored ? "scaleX(-1)" : undefined,
+											filter: (() => {
+												const f = buildWebcamFilterString(webcamColorGrading);
+												return f === "none" ? undefined : f;
+											})(),
+											opacity: activeWebcamCutout && webcamCutoutReady ? 0 : 1,
 										}}
 										onPointerDown={handleWebcamPointerDown}
 										onPointerMove={handleWebcamPointerMove}
@@ -2034,6 +2235,20 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 										muted
 										preload="metadata"
 										playsInline
+									/>
+									<canvas
+										ref={webcamCutoutCanvasRef}
+										className="absolute inset-0 h-full w-full pointer-events-none"
+										style={{
+											display: activeWebcamCutout && webcamCutoutReady ? "block" : "none",
+											clipPath: clipPath ?? undefined,
+											borderRadius: useClipPath ? 0 : (webcamLayout?.borderRadius ?? 0),
+											transform: webcamMirrored ? "scaleX(-1)" : undefined,
+											filter: (() => {
+												const f = buildWebcamFilterString(webcamColorGrading);
+												return f === "none" ? undefined : f;
+											})(),
+										}}
 									/>
 								</div>
 							);
@@ -2091,8 +2306,10 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 										region: blurRegion,
 									})),
 								].sort((a, b) => a.region.zIndex - b.region.zIndex);
+								const timeMs = Math.round(currentTime * 1000);
+								const activeLoupeRegions = getActiveLoupeRegions(loupeRegions, timeMs);
 								const previewSnapshotCanvas =
-									filteredBlurRegions.length > 0
+									filteredBlurRegions.length > 0 || activeLoupeRegions.length > 0
 										? (() => {
 											const app = appRef.current;
 											if (!app?.renderer?.extract) return null;
@@ -2129,7 +2346,29 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 									}
 								};
 
-								return sorted.map((item) => (
+								return (
+									<>
+										{activeLoupeRegions.length > 0 &&
+											previewSnapshotCanvas instanceof HTMLCanvasElement && (
+												<canvas
+													width={previewSnapshotCanvas.width}
+													height={previewSnapshotCanvas.height}
+													className="pointer-events-none absolute inset-0 h-full w-full"
+													ref={(canvas) => {
+														if (!canvas) return;
+														const ctx = canvas.getContext("2d");
+														if (!ctx) return;
+														ctx.clearRect(0, 0, canvas.width, canvas.height);
+														renderLoupeRegions(
+															ctx,
+															previewSnapshotCanvas,
+															activeLoupeRegions,
+															timeMs,
+														);
+													}}
+												/>
+											)}
+										{sorted.map((item) => (
 									<AnnotationOverlay
 										key={
 											item.kind === "blur"
@@ -2171,7 +2410,9 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 										previewFrameVersion={Math.round(currentTime * 1000)}
 										currentTimeMs={Math.round(currentTime * 1000)}
 									/>
-								));
+								))}
+									</>
+								);
 							})()}
 						</div>
 					)}
@@ -2197,7 +2438,7 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 				</div>
 				<video
 					ref={videoRef}
-					src={resolvedVideoSrc}
+					src={resolvedVideoSrc || undefined}
 					crossOrigin="anonymous"
 					className="hidden"
 					preload="auto"
@@ -2221,7 +2462,11 @@ const VideoPlayback = forwardRef<VideoPlaybackRef, VideoPlaybackProps>(
 							forceResolveDuration(e.currentTarget);
 						}
 					}}
-					onError={() => onError("Failed to load video")}
+					onError={(event) => {
+						if (!resolvedVideoSrc) return;
+						const mediaError = event.currentTarget.error;
+						onError(mediaError?.message ? `Failed to load video: ${mediaError.message}` : "Failed to load video");
+					}}
 				/>
 				{resolvedSupplementalAudioSrc && (
 					<audio ref={supplementalAudioRef} src={resolvedSupplementalAudioSrc} preload="auto" />

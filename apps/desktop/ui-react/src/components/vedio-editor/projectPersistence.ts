@@ -82,6 +82,12 @@ import { normalizeSoundtrack, type Soundtrack } from "@/lib/soundtrack";
 export interface ProjectEditorState {
   soundtrack?: Soundtrack | null;
   wallpaper: string;
+  backgroundOpacity?: number;
+  backgroundFit?: "cover" | "contain" | "fill";
+  frameBorderWidth?: number;
+  frameBorderColor?: string;
+  frameBorderOpacity?: number;
+  loupeRegions?: import("./types").LoupeRegion[];
   shadowIntensity: number;
   showBlur: boolean;
   motionBlurAmount: number;
@@ -93,6 +99,7 @@ export interface ProjectEditorState {
   trimRegions: TrimRegion[];
   speedRegions: SpeedRegion[];
   annotationRegions: AnnotationRegion[];
+  cameraLayoutRegions?: import("./types").CameraLayoutRegion[];
   aspectRatio: AspectRatio;
   webcamLayoutPreset: WebcamLayoutPreset;
   webcamMaskShape: WebcamMaskShape;
@@ -106,10 +113,14 @@ export interface ProjectEditorState {
   gifLoop: boolean;
   gifSizePreset: GifSizePreset;
   autoZoomEnabled: boolean;
+  motionPreset: "calm" | "balanced" | "energetic";
+  deletedMotionAnchors: number[];
   autoFocusAll: boolean;
   showTrimWaveform: boolean;
   webcamMirrored: boolean;
   webcamReactiveZoom: boolean;
+  webcamColorGrading?: import("./types").WebcamColorGrading;
+  webcamFaceTrack?: import("@/lib/cameraFaceTrack").CameraFaceSample[];
   cursorTheme: string;
   showCursor: boolean;
   cursorSize: number;
@@ -117,6 +128,8 @@ export interface ProjectEditorState {
   cursorMotionBlur: number;
   cursorClickBounce: number;
   cursorClipToBounds: boolean;
+  threeDRotationPreset?: import("./types").Rotation3DPreset | null;
+  threeDReflection?: number;
 }
 
 export interface EditorProjectData {
@@ -147,6 +160,9 @@ function computeNormalizedWebcamLayoutPreset(
   normalizedAspectRatio: AspectRatio,
 ): WebcamLayoutPreset {
   switch (webcamLayoutPreset) {
+    case "camera-cutout":
+    case "camera-only":
+    case "split-screen":
     case "picture-in-picture":
     case "no-webcam":
     case "screen-left-webcam-right":
@@ -353,6 +369,22 @@ export function normalizeProjectEditor(editor: Partial<ProjectEditorState>): Pro
             cy: clamp(isFiniteNumber(region.focus?.cy) ? region.focus.cy : 0.5, 0, 1),
           },
           focusMode: region.focusMode === "auto" ? "auto" : "manual",
+          followCursor: region.followCursor === true,
+          ...(isFiniteNumber(region.anchorTimeMs) ? { anchorTimeMs: Math.max(startMs, Math.min(endMs, region.anchorTimeMs)) } : {}),
+          source: region.source === "auto" ? "auto" : "manual",
+          ...(isFiniteNumber(region.generatedActionMs) ? { generatedActionMs: region.generatedActionMs } : {}),
+          ...(Array.isArray(region.motionPans) ? {
+            motionPans: region.motionPans.filter(pan =>
+              pan && isFiniteNumber(pan.offsetMs) && pan.offsetMs >= 0 && isFiniteNumber(pan.cx) && isFiniteNumber(pan.cy),
+            ).map(pan => ({ offsetMs: pan.offsetMs, cx: clamp(pan.cx, 0, 1), cy: clamp(pan.cy, 0, 1) }))
+              .sort((a, b) => a.offsetMs - b.offsetMs),
+          } : {}),
+          ...(region.motionReason === "click" || region.motionReason === "typing" || region.motionReason === "drag"
+            ? { motionReason: region.motionReason }
+            : {}),
+          ...(isFiniteNumber(region.customScale)
+            ? { customScale: clamp(region.customScale, 1, 5) }
+            : {}),
           ...(validPreset ? { rotationPreset: validPreset } : {}),
         };
       })
@@ -564,9 +596,38 @@ export function normalizeProjectEditor(editor: Partial<ProjectEditorState>): Pro
     zoomRegions: normalizedZoomRegions,
     trimRegions: normalizedTrimRegions,
     speedRegions: normalizedSpeedRegions,
+    cameraLayoutRegions: Array.isArray((editor as { cameraLayoutRegions?: unknown }).cameraLayoutRegions)
+      ? ((editor as { cameraLayoutRegions: Array<Partial<import("./types").CameraLayoutRegion>> })
+          .cameraLayoutRegions
+          .filter(
+            (r): r is import("./types").CameraLayoutRegion =>
+              Boolean(r && typeof r.id === "string" && isFiniteNumber(r.startMs) && isFiniteNumber(r.endMs)),
+          )
+          .map((r) => ({
+            id: r.id,
+            startMs: Math.max(0, r.startMs),
+            endMs: Math.max(Math.max(0, r.startMs) + 100, r.endMs),
+            layoutPreset: computeNormalizedWebcamLayoutPreset(r.layoutPreset, normalizedAspectRatio),
+            source: r.source === "manual" || r.source === "silence" ? r.source : undefined,
+            webcamMaskShape: r.webcamMaskShape,
+            webcamSizePreset: isFiniteNumber(r.webcamSizePreset)
+              ? clamp(r.webcamSizePreset, 10, 50)
+              : undefined,
+            webcamPosition: r.webcamPosition ?? undefined,
+          })))
+      : [],
     annotationRegions: normalizedAnnotationRegions,
     aspectRatio: normalizedAspectRatio,
     webcamLayoutPreset: normalizedWebcamLayoutPreset,
+    threeDRotationPreset:
+      editor.threeDRotationPreset === "iso" ||
+      editor.threeDRotationPreset === "left" ||
+      editor.threeDRotationPreset === "right"
+        ? editor.threeDRotationPreset
+        : null,
+    threeDReflection: isFiniteNumber(editor.threeDReflection)
+      ? clamp(editor.threeDReflection, 0, 1)
+      : 0,
     webcamMaskShape:
       editor.webcamMaskShape === "rectangle" ||
         editor.webcamMaskShape === "circle" ||
@@ -611,9 +672,40 @@ export function normalizeProjectEditor(editor: Partial<ProjectEditorState>): Pro
         ? editor.gifSizePreset
         : DEFAULT_GIF_SETTINGS.sizePreset,
     autoZoomEnabled: typeof editor.autoZoomEnabled === "boolean" ? editor.autoZoomEnabled : true,
+    motionPreset: editor.motionPreset === "calm" || editor.motionPreset === "energetic" ? editor.motionPreset : "balanced",
+    deletedMotionAnchors: Array.isArray(editor.deletedMotionAnchors)
+      ? [...new Set(editor.deletedMotionAnchors.filter(value => isFiniteNumber(value) && value >= 0))]
+      : [],
     autoFocusAll: typeof editor.autoFocusAll === "boolean" ? editor.autoFocusAll : false,
     showTrimWaveform: typeof editor.showTrimWaveform === "boolean" ? editor.showTrimWaveform : true,
+    backgroundOpacity: isFiniteNumber(editor.backgroundOpacity)
+      ? clamp(editor.backgroundOpacity, 0, 1)
+      : 1,
+    backgroundFit:
+      editor.backgroundFit === "contain" || editor.backgroundFit === "fill"
+        ? editor.backgroundFit
+        : "cover",
+    frameBorderWidth: isFiniteNumber(editor.frameBorderWidth)
+      ? Math.round(clamp(editor.frameBorderWidth, 0, 16))
+      : 0,
+    frameBorderColor:
+      typeof editor.frameBorderColor === "string" && editor.frameBorderColor
+        ? editor.frameBorderColor
+        : "#ffffff",
+    frameBorderOpacity: isFiniteNumber(editor.frameBorderOpacity)
+      ? clamp(editor.frameBorderOpacity, 0, 1)
+      : 0.25,
+    loupeRegions: Array.isArray(editor.loupeRegions) ? editor.loupeRegions : [],
     webcamMirrored: typeof editor.webcamMirrored === "boolean" ? editor.webcamMirrored : false,
+    webcamColorGrading: {
+      brightness: isFiniteNumber(editor.webcamColorGrading?.brightness) ? clamp(editor.webcamColorGrading.brightness, 0.5, 1.5) : 1,
+      contrast: isFiniteNumber(editor.webcamColorGrading?.contrast) ? clamp(editor.webcamColorGrading.contrast, 0.5, 1.5) : 1,
+      saturation: isFiniteNumber(editor.webcamColorGrading?.saturation) ? clamp(editor.webcamColorGrading.saturation, 0, 1.5) : 1,
+    },
+    webcamFaceTrack: Array.isArray(editor.webcamFaceTrack) ? editor.webcamFaceTrack
+      .filter(sample => sample && isFiniteNumber(sample.timeMs) && isFiniteNumber(sample.cx) && isFiniteNumber(sample.cy))
+      .map(sample => ({ timeMs: Math.max(0, sample.timeMs), cx: clamp(sample.cx, 0, 1), cy: clamp(sample.cy, 0, 1) }))
+      .sort((a, b) => a.timeMs - b.timeMs) : [],
     webcamReactiveZoom:
       typeof editor.webcamReactiveZoom === "boolean"
         ? editor.webcamReactiveZoom
@@ -653,4 +745,52 @@ export function hasProjectUnsavedChanges(
   return Boolean(
     currentSnapshot !== null && baselineSnapshot !== null && currentSnapshot !== baselineSnapshot,
   );
+}
+
+const RECOVERY_SNAPSHOT_KEY = "foom_recovery_snapshot_v1";
+
+export interface RecoverySnapshotRecord {
+  savedAt: number;
+  project: EditorProjectData;
+}
+
+export function saveRecoverySnapshot(projectOrJson: EditorProjectData | string): boolean {
+  try {
+    const project =
+      typeof projectOrJson === "string"
+        ? (JSON.parse(projectOrJson) as EditorProjectData)
+        : projectOrJson;
+    if (!validateProjectData(project)) return false;
+    const record: RecoverySnapshotRecord = { savedAt: Date.now(), project };
+    localStorage.setItem(RECOVERY_SNAPSHOT_KEY, JSON.stringify(record));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadRecoverySnapshot(expectedSourcePath?: string | null): RecoverySnapshotRecord | null {
+  try {
+    const raw = localStorage.getItem(RECOVERY_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RecoverySnapshotRecord> | null;
+    if (!parsed || typeof parsed.savedAt !== "number" || !validateProjectData(parsed.project)) {
+      return null;
+    }
+    if (expectedSourcePath) {
+      const media = resolveProjectMedia(parsed.project);
+      if (media?.screenVideoPath !== expectedSourcePath) return null;
+    }
+    return { savedAt: parsed.savedAt, project: parsed.project };
+  } catch {
+    return null;
+  }
+}
+
+export function clearRecoverySnapshot(): void {
+  try {
+    localStorage.removeItem(RECOVERY_SNAPSHOT_KEY);
+  } catch {
+    // Ignore storage removal errors cleanly.
+  }
 }

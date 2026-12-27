@@ -16,7 +16,9 @@ function clamp(value: number, min: number, max: number) {
 }
 
 export function normalizeBlurType(value: unknown): BlurType {
-  void value;
+  if (value === "blur" || value === "mosaic" || value === "pixelate" || value === "solid") {
+    return value;
+  }
   return "mosaic";
 }
 
@@ -43,7 +45,9 @@ export function getNormalizedMosaicBlockSize(blurData?: BlurData | null, scaleFa
 
 export function getBlurOverlayColor(blurData?: BlurData | null): string {
   const blurColor = normalizeBlurColor(blurData?.color);
-
+  if (normalizeBlurType(blurData?.type) === "solid") {
+    return blurColor === "black" ? "#0d0d0d" : "#f5f5f5";
+  }
   return blurColor === "black" ? "rgba(0, 0, 0, 0.72)" : "rgba(255, 255, 255, 0.06)";
 }
 
@@ -100,6 +104,44 @@ export function applyMosaicToImageData(imageData: ImageData, blockSize: number):
           data[offset + 1] = averageGreen;
           data[offset + 2] = averageBlue;
           data[offset + 3] = averageAlpha;
+        }
+      }
+    }
+  }
+
+  return imageData;
+}
+
+/** Crisp nearest-neighbor pixelation using the center pixel of each block. */
+export function applyPixelateToImageData(imageData: ImageData, blockSize: number): ImageData {
+  const width = imageData.width;
+  const height = imageData.height;
+  const data = imageData.data;
+  const normalizedBlockSize = Math.max(1, Math.floor(blockSize));
+
+  if (width <= 0 || height <= 0 || normalizedBlockSize <= 1) {
+    return imageData;
+  }
+
+  for (let blockY = 0; blockY < height; blockY += normalizedBlockSize) {
+    for (let blockX = 0; blockX < width; blockX += normalizedBlockSize) {
+      const blockWidth = Math.min(normalizedBlockSize, width - blockX);
+      const blockHeight = Math.min(normalizedBlockSize, height - blockY);
+      const sampleX = blockX + Math.floor(blockWidth / 2);
+      const sampleY = blockY + Math.floor(blockHeight / 2);
+      const sampleOffset = (sampleY * width + sampleX) * 4;
+      const r = data[sampleOffset];
+      const g = data[sampleOffset + 1];
+      const b = data[sampleOffset + 2];
+      const a = data[sampleOffset + 3];
+
+      for (let y = blockY; y < blockY + blockHeight; y++) {
+        for (let x = blockX; x < blockX + blockWidth; x++) {
+          const offset = (y * width + x) * 4;
+          data[offset] = r;
+          data[offset + 1] = g;
+          data[offset + 2] = b;
+          data[offset + 3] = a;
         }
       }
     }

@@ -1,6 +1,6 @@
 /**
  * @file FloatingRecordingControls.tsx
- * @description Screen Studio-Style Floating Glass Recording Toolbar for foOom Screen Recorder.
+ * @description Screen Studio-Style Floating Glass Recording Toolbar for foOm Screen Recorder.
  *
  * Performance Contract:
  * - Glass morphism uses backdrop-filter blur capped at max 40px (backdrop-blur-2xl).
@@ -24,8 +24,10 @@ import {
   Monitor,
   Layout,
   Maximize,
-} from "lucide-react";
+} from "./icons/MacIcons";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ToolbarSeparator } from "./recorder/ToolbarSeparator";
+import "./recorder/recorder-toolbar.css";
 
 export interface FloatingRecordingControlsProps {
   status: "idle" | "requesting" | "countdown" | "recording" | "paused" | "stopped";
@@ -150,150 +152,167 @@ export const FloatingRecordingControls: React.FC<FloatingRecordingControlsProps>
         className="fixed bottom-8 left-1/2 -translate-x-1/2 z-40"
       >
         <div
-          className={`flex items-center gap-3 p-2.5 rounded-2xl bg-neutral-950/80 backdrop-blur-[40px] border border-white/10 shadow-2xl text-white transition-all duration-300 ${
+          data-vertical="false"
+          className={`foom-recorder-capsule flex items-center gap-3 text-[#f5f5f5] transition-all duration-200 ${
             isAsleep ? "opacity-40 scale-95 hover:opacity-100 hover:scale-100" : "opacity-100 scale-100"
           }`}
         >
           {/* Drag Handle */}
           <button
             onMouseDown={handleDragStart}
-            className="p-1.5 text-neutral-400 hover:text-white cursor-grab active:cursor-grabbing rounded-lg transition-colors"
+            className="flex h-8 w-5 items-center justify-center text-[#737373] hover:text-[#f5f5f5] cursor-grab active:cursor-grabbing transition-colors"
             title="Drag toolbar"
+            aria-label="Drag toolbar"
           >
             <GripHorizontal className="w-4 h-4" />
           </button>
 
           {/* Source Selector (Idle Mode) */}
           {status === "idle" && (
-            <div className="flex items-center gap-1 bg-white/5 p-1 rounded-xl border border-white/5">
+            <div className="foom-recorder-segmented">
               <button
                 onClick={() => onSelectSource("screen")}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                  selectedSource === "screen" ? "bg-white/15 text-white shadow-sm" : "text-neutral-400 hover:text-white"
-                }`}
+                data-active={selectedSource === "screen"}
+                className="foom-recorder-segment"
               >
-                <Monitor className="w-3.5 h-3.5" /> Screen
+                <Monitor className="w-[18px] h-[18px]" /> Screen
               </button>
               <button
                 onClick={() => onSelectSource("window")}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                  selectedSource === "window" ? "bg-white/15 text-white shadow-sm" : "text-neutral-400 hover:text-white"
-                }`}
+                data-active={selectedSource === "window"}
+                className="foom-recorder-segment"
               >
-                <Layout className="w-3.5 h-3.5" /> Window
+                <Layout className="w-[18px] h-[18px]" /> Window
               </button>
               <button
                 onClick={() => onSelectSource("area")}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                  selectedSource === "area" ? "bg-white/15 text-white shadow-sm" : "text-neutral-400 hover:text-white"
-                }`}
+                data-active={selectedSource === "area"}
+                className="foom-recorder-segment"
               >
-                <Maximize className="w-3.5 h-3.5" /> Area
+                <Maximize className="w-[18px] h-[18px]" /> Region
               </button>
             </div>
           )}
 
           {/* Recording Timer Display */}
           {(status === "recording" || status === "paused") && (
-            <div className="flex items-center gap-2 px-3 py-1 bg-white/5 rounded-xl border border-white/5 font-mono text-sm font-semibold">
-              <span className={`w-2 h-2 rounded-full ${status === "recording" ? "bg-red-500 animate-pulse" : "bg-amber-400"}`} />
+            <div className="flex items-center gap-2 px-3 h-10 bg-[#111111] rounded-[12px] border border-[#2a2a2a] font-mono text-[13px] font-medium tabular-nums">
+              <span className={`w-2 h-2 rounded-full ${status === "recording" ? "bg-[#ef4444] animate-pulse" : "bg-[#a3a3a3]"}`} />
               {formatTime(durationMs)}
             </div>
           )}
 
+          <ToolbarSeparator />
+
           {/* Feature Toggles */}
-          <div className="flex items-center gap-1 border-l border-r border-white/10 px-2">
+          <div className="flex items-center gap-1.5">
             {/* Smart AutoZoom Toggle */}
             <button
               onClick={onToggleAutoZoom}
-              className={`p-2 rounded-xl transition-all relative ${
-                autoZoomEnabled ? "bg-purple-500/20 text-purple-300 border border-purple-500/30" : "text-neutral-400 hover:text-white"
-              }`}
+              aria-pressed={autoZoomEnabled}
+              className="foom-recorder-control"
               title="Smart Autozoom (Spring Physics)"
+              aria-label="Toggle Smart Autozoom"
             >
-              <Sparkles className="w-4 h-4" />
-              {autoZoomEnabled && <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-3 h-0.5 bg-purple-400 rounded-full" />}
+              <Sparkles className="w-[18px] h-[18px]" />
             </button>
 
             {/* Mic Toggle */}
             <button
               onClick={onToggleMic}
-              className={`p-2 rounded-xl transition-all relative ${
-                micEnabled ? "bg-blue-500/20 text-blue-300 border border-blue-500/30" : "text-neutral-400 hover:text-white"
-              }`}
+              aria-pressed={micEnabled}
+              className="foom-recorder-control"
               title="Toggle Microphone"
+              aria-label="Toggle Microphone"
             >
-              {micEnabled ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+              {micEnabled ? <Mic className="w-[18px] h-[18px]" /> : <MicOff className="w-[18px] h-[18px]" />}
             </button>
 
             {/* Webcam Toggle */}
             <button
               onClick={onToggleWebcam}
-              className={`p-2 rounded-xl transition-all relative ${
-                webcamEnabled ? "bg-white/15 text-white border border-white/25" : "text-neutral-400 hover:text-white"
-              }`}
+              aria-pressed={webcamEnabled}
+              className="foom-recorder-control"
               title="Toggle Webcam Overlay"
+              aria-label="Toggle Webcam Overlay"
             >
-              {webcamEnabled ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
+              {webcamEnabled ? <Video className="w-[18px] h-[18px]" /> : <VideoOff className="w-[18px] h-[18px]" />}
             </button>
 
             {/* Cursor Overlay Toggle */}
             <button
               onClick={onToggleCursor}
-              className={`p-2 rounded-xl transition-all relative ${
-                cursorEnabled ? "bg-amber-500/20 text-amber-300 border border-amber-500/30" : "text-neutral-400 hover:text-white"
-              }`}
+              aria-pressed={cursorEnabled}
+              className="foom-recorder-control"
               title="Toggle Designer Cursor"
+              aria-label="Toggle Designer Cursor"
             >
-              <MousePointer className="w-4 h-4" />
+              <MousePointer className="w-[18px] h-[18px]" />
             </button>
           </div>
+
+          <ToolbarSeparator />
 
           {/* Action Buttons: Record / Pause / Resume / Stop */}
           {status === "idle" && (
             <button
               onClick={onStart}
-              className="flex items-center gap-2 px-5 py-2 rounded-xl font-bold bg-gradient-to-r from-orange-500 to-rose-600 hover:from-orange-400 hover:to-rose-500 text-white shadow-lg shadow-rose-600/30 transition-all active:scale-95"
+              className="foom-recorder-record-btn"
+              title="Start recording"
+              aria-label="Start recording"
             >
-              <div className="w-3 h-3 rounded-full bg-white animate-ping" />
-              Record
+              <span
+                aria-hidden="true"
+                className="flex h-[22px] w-[22px] items-center justify-center rounded-full border-[1.8px] border-[#ef4444]"
+              >
+                <span className="h-[12px] w-[12px] rounded-full bg-[#ef4444]" />
+              </span>
             </button>
           )}
 
           {status === "recording" && (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <button
                 onClick={onPause}
-                className="p-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-all"
+                className="foom-recorder-control"
                 title="Pause (Space)"
+                aria-label="Pause recording"
               >
-                <Pause className="w-4 h-4" />
+                <Pause className="w-[18px] h-[18px]" />
               </button>
               <button
                 onClick={onStop}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold transition-all shadow-md shadow-red-600/40"
+                className="foom-recorder-record-btn"
+                data-recording="true"
                 title="Stop (Esc)"
+                aria-label="Stop recording"
               >
-                <Square className="w-3.5 h-3.5 fill-white" /> Stop
+                <Square className="w-3.5 h-3.5 fill-[#ef4444] text-[#ef4444]" />
+                <span className="text-[12px] font-medium">Stop</span>
               </button>
             </div>
           )}
 
           {status === "paused" && (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <button
                 onClick={onResume}
-                className="p-2.5 rounded-xl bg-white/90 hover:bg-white text-[#0a0a0b] transition-all"
+                className="foom-recorder-control"
+                aria-pressed="true"
                 title="Resume (Space)"
+                aria-label="Resume recording"
               >
-                <Play className="w-4 h-4 fill-white" />
+                <Play className="w-[18px] h-[18px] fill-current" />
               </button>
               <button
                 onClick={onStop}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold transition-all"
+                className="foom-recorder-record-btn"
+                data-recording="true"
                 title="Stop (Esc)"
+                aria-label="Stop recording"
               >
-                <Square className="w-3.5 h-3.5 fill-white" /> Stop
+                <Square className="w-3.5 h-3.5 fill-[#ef4444] text-[#ef4444]" />
+                <span className="text-[12px] font-medium">Stop</span>
               </button>
             </div>
           )}

@@ -264,6 +264,7 @@ mod tests {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_export_controlled<F>(
     raw_video_path: &str,
     _metadata_path: &str,
@@ -289,7 +290,7 @@ where
         );
     }
 
-    if _width == 0 || _height == 0 || _width % 2 != 0 || _height % 2 != 0 {
+    if _width == 0 || _height == 0 || !_width.is_multiple_of(2) || !_height.is_multiple_of(2) {
         return Err("H.264 export dimensions must be positive even numbers".to_string());
     }
     let input = std::fs::canonicalize(raw_video_path)

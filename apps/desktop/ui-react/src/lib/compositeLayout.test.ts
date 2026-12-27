@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeCompositeLayout, reactiveWebcamScale } from "./compositeLayout";
+import { computeCompositeLayout, reactiveWebcamScale, resolveCameraLayoutAtTime } from "./compositeLayout";
 
 describe("reactiveWebcamScale", () => {
   it("keeps the webcam pinned and legible while auto-zoom increases", () => {
@@ -316,4 +316,47 @@ describe("computeCompositeLayout", () => {
     );
     expect(roundedLayout?.webcamRect?.maskShape).toBe("rounded");
   });
+});
+
+it("uses a seamless 70/30 split and supports real camera-cutout overlay", () => {
+  const params = { canvasSize: { width: 1600, height: 900 }, screenSize: { width: 1920, height: 1080 }, webcamSize: { width: 640, height: 480 } };
+  const layout = computeCompositeLayout({ ...params, layoutPreset: "split-screen", webcamSizePreset: 30 })!;
+  expect(layout.screenRect.width).toBe(1120);
+  expect(layout.webcamRect!.x).toBe(1120);
+  expect(layout.webcamRect!.width).toBe(480);
+  expect(layout.screenCover).toBe(true);
+  expect(layout.webcamRect!.borderRadius).toBe(0);
+
+  const cutout = computeCompositeLayout({ ...params, layoutPreset: "camera-cutout", webcamSizePreset: 30 })!;
+  expect(cutout.webcamCutout).toBe(true);
+  expect(cutout.webcamRect!.borderRadius).toBe(0);
+  expect(cutout.screenRect.width).toBe(1600);
+});
+
+it("interpolates camera layout transitions smoothly across timeline regions", () => {
+  const regions = [
+    { id: "r1", startMs: 1000, endMs: 3000, layoutPreset: "split-screen" as const, webcamSizePreset: 30 },
+  ];
+  const base = {
+    regions,
+    fallback: { layoutPreset: "picture-in-picture" as const, webcamMaskShape: "circle" as const, webcamSizePreset: 25, webcamPosition: null },
+    canvasSize: { width: 1600, height: 900 },
+    screenSize: { width: 1920, height: 1080 },
+    webcamSize: { width: 640, height: 480 },
+  };
+  const before = resolveCameraLayoutAtTime({ ...base, timeMs: 500 });
+  const mid = resolveCameraLayoutAtTime({ ...base, timeMs: 1140 });
+  const settled = resolveCameraLayoutAtTime({ ...base, timeMs: 1500 });
+  expect(before.activeConfig.layoutPreset).toBe("picture-in-picture");
+  expect(settled.activeConfig.layoutPreset).toBe("split-screen");
+  expect(mid.layout!.screenRect.width).toBeGreaterThan(settled.layout!.screenRect.width);
+  expect(mid.layout!.screenRect.width).toBeLessThan(before.layout!.screenRect.width);
+});
+it("resizes the camera panel in the four framed layouts", () => {
+  for (const preset of ["screen-left-webcam-right", "webcam-left-screen-right", "webcam-top-screen-bottom", "screen-top-webcam-bottom"] as const) {
+    const params = { canvasSize: { width: 1600, height: 900 }, screenSize: { width: 1920, height: 1080 }, webcamSize: { width: 640, height: 480 }, layoutPreset: preset };
+    const small = computeCompositeLayout({ ...params, webcamSizePreset: 20 })!.webcamRect!;
+    const big = computeCompositeLayout({ ...params, webcamSizePreset: 40 })!.webcamRect!;
+    expect(big.width * big.height).toBeGreaterThan(small.width * small.height);
+  }
 });

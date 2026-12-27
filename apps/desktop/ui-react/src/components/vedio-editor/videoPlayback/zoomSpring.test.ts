@@ -40,8 +40,9 @@ describe("zoom spring chase", () => {
 	it("does not overshoot when the target reverses mid-motion", () => {
 		const state = createZoomSpringState();
 		resetZoomSpring(state, { scale: 1, x: 0, y: 0 });
-		// Build upward momentum chasing a high target...
-		for (let i = 0; i < 8; i++) stepZoomSpring(state, { scale: 3, x: 0, y: 0 }, DT);
+		// Build upward momentum past 1.5 chasing a high target...
+		for (let i = 0; i < 24; i++) stepZoomSpring(state, { scale: 3, x: 0, y: 0 }, DT);
+		expect(state.scale.value).toBeGreaterThan(1.5);
 		// ...then reverse the target below the current value; momentum must not carry it past.
 		const reverseTarget = { scale: 1.5, x: 0, y: 0 };
 		let min = Number.POSITIVE_INFINITY;

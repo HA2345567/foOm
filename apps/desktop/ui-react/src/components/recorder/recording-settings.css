@@ -1,0 +1,33 @@
+.foom-recording-preferences {
+  --preferences-text: #f1f1f2;
+  --preferences-muted: #a0a1a8;
+  width: 304px;
+  padding: 14px 10px 8px;
+  border: 1px solid #ffffff1c;
+  border-radius: 16px;
+  color: var(--preferences-text);
+  background: #151618;
+  box-shadow: 0 16px 40px #0008, inset 0 1px #ffffff08;
+}
+.recording-preferences-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 0 4px 14px; }
+.foom-recording-preferences .recording-preferences-header h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0; }
+.recording-preferences-header p { margin: 5px 0 0; font-size: 11px; color: var(--preferences-muted); }
+.recording-preferences-close { display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 7px; color: var(--preferences-muted); background: transparent; cursor: pointer; }
+.recording-preferences-options { padding: 4px 0; border-block: 1px solid #ffffff0d; }
+.recording-preferences-toggle { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 67px; padding: 8px 5px; border: 0; border-radius: 10px; text-align: left; color: var(--preferences-text); background: transparent; cursor: pointer; }
+.recording-preferences-icon { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border: 1px solid #ffffff0c; border-radius: 10px; background: #ffffff05; color: #bebfc5; }
+.recording-preferences-copy { display: grid; gap: 5px; flex: 1; min-width: 0; }
+.recording-preferences-copy strong { font-size: 12px; font-weight: 500; }
+.recording-preferences-copy small { font-size: 10px; color: var(--preferences-muted); line-height: 1.4; }
+.recording-preferences-status { display: grid; justify-items: center; gap: 4px; flex: none; }
+.recording-preferences-status small { font-size: 9px; color: var(--preferences-muted); }
+.recording-preferences-switch { position: relative; width: 28px; height: 16px; border-radius: 99px; background: #414247; }
+.recording-preferences-switch::after { content: ""; position: absolute; left: 3px; top: 3px; width: 10px; height: 10px; border-radius: 50%; background: #ededf0; transition: transform 120ms ease; }
+.recording-preferences-toggle[aria-pressed="true"] .recording-preferences-switch { background: #7c6cbd; }
+.recording-preferences-toggle[aria-pressed="true"] .recording-preferences-switch::after { transform: translateX(12px); }
+.recording-preferences-actions { padding-top: 6px; }
+.recording-preferences-action { display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 10px; border: 0; border-radius: 8px; color: #bebfc5; background: transparent; font-size: 11px; cursor: pointer; }
+.recording-preferences-action span { flex: 1; text-align: left; }
+.recording-preferences-action:hover, .recording-preferences-toggle:hover, .recording-preferences-close:hover { background: #ffffff08; color: var(--preferences-text); }
+.foom-recording-preferences button:focus-visible { outline: 2px solid #b8a8ee; outline-offset: -2px; }
+@media (prefers-reduced-motion: reduce) { .recording-preferences-switch::after { transition: none; } }

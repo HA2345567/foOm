@@ -4,7 +4,19 @@ export interface Mp4ExportSettings {
 	width: number;
 	height: number;
 	bitrate: number;
+	frameRate: number;
 }
+
+export const MP4_EXPORT_FRAME_RATE = 60;
+export const MP4_EXPORT_PRESETS: ReadonlyArray<{
+	value: ExportQuality;
+	label: string;
+	summary: string;
+}> = [
+	{ value: "medium", label: "720p", summary: "720p short side · 60 FPS" },
+	{ value: "good", label: "1080p", summary: "1080p short side · 60 FPS" },
+	{ value: "source", label: "Source", summary: "Source-based dimensions · 60 FPS" },
+];
 
 interface SourceCropRegion {
 	width: number;
@@ -123,6 +135,7 @@ export function calculateMp4ExportSettings({
 		const dimensions = calculateDimensionsForShortSide(MEDIUM_SHORT_SIDE, aspectRatioValue);
 		return {
 			...dimensions,
+			frameRate: MP4_EXPORT_FRAME_RATE,
 			bitrate: calculateBitrate(dimensions.width, dimensions.height, quality),
 		};
 	}
@@ -131,6 +144,7 @@ export function calculateMp4ExportSettings({
 		const dimensions = calculateDimensionsForShortSide(HIGH_SHORT_SIDE, aspectRatioValue);
 		return {
 			...dimensions,
+			frameRate: MP4_EXPORT_FRAME_RATE,
 			bitrate: calculateBitrate(dimensions.width, dimensions.height, quality),
 		};
 	}
@@ -138,6 +152,7 @@ export function calculateMp4ExportSettings({
 	const sourceDimensions = calculateSourceDimensions(sourceWidth, sourceHeight, aspectRatioValue);
 	return {
 		...sourceDimensions,
+		frameRate: MP4_EXPORT_FRAME_RATE,
 		bitrate: calculateBitrate(sourceDimensions.width, sourceDimensions.height, quality),
 	};
 }

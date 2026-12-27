@@ -2,6 +2,7 @@ import { type AnnotationRegion, type ArrowDirection } from "@/components/video-e
 import { getTextAnimationState } from "@/lib/annotationTextAnimation";
 import {
 	applyMosaicToImageData,
+	applyPixelateToImageData,
 	getBlurOverlayColor,
 	getNormalizedBlurIntensity,
 	getNormalizedMosaicBlockSize,
@@ -203,12 +204,22 @@ function renderBlur(
 	const canvas = ctx.canvas;
 	const blurType = normalizeBlurType(annotation.blurData?.type);
 
+	if (blurType === "solid") {
+		ctx.save();
+		drawBlurPath(ctx, annotation, x, y, width, height);
+		ctx.clip();
+		ctx.fillStyle = getBlurOverlayColor(annotation.blurData);
+		ctx.fillRect(x, y, width, height);
+		ctx.restore();
+		return;
+	}
+
 	const blurRadius = Math.max(
 		1,
 		Math.round(getNormalizedBlurIntensity(annotation.blurData) * scaleFactor),
 	);
 	const samplePadding =
-		blurType === "mosaic"
+		blurType === "mosaic" || blurType === "pixelate"
 			? Math.max(0, Math.ceil(getNormalizedMosaicBlockSize(annotation.blurData, scaleFactor)))
 			: Math.max(2, Math.ceil(blurRadius * 2));
 	const sx = Math.max(0, Math.floor(x) - samplePadding);
@@ -237,12 +248,19 @@ function renderBlur(
 			getNormalizedMosaicBlockSize(annotation.blurData, scaleFactor),
 		);
 		blurScratchCtx.putImageData(imageData, 0, 0);
+	} else if (blurType === "pixelate") {
+		const imageData = blurScratchCtx.getImageData(0, 0, sw, sh);
+		applyPixelateToImageData(
+			imageData,
+			getNormalizedMosaicBlockSize(annotation.blurData, scaleFactor),
+		);
+		blurScratchCtx.putImageData(imageData, 0, 0);
 	}
 
 	ctx.save();
 	drawBlurPath(ctx, annotation, x, y, width, height);
 	ctx.clip();
-	ctx.filter = blurType === "mosaic" ? "none" : `blur(${blurRadius}px)`;
+	ctx.filter = blurType === "mosaic" || blurType === "pixelate" ? "none" : `blur(${blurRadius}px)`;
 	ctx.drawImage(blurScratchCanvas, sx, sy);
 	ctx.filter = "none";
 	ctx.fillStyle = getBlurOverlayColor(annotation.blurData);

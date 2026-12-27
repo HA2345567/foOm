@@ -1,0 +1,497 @@
+@import "./recorder-tokens.css";
+
+.foom-take-status { display: grid; gap: 3px; min-width: 100px; padding: 2px 12px 2px 5px; }
+.foom-take-status-label { display: flex; align-items: center; gap: 6px; color: #b5b6bc; font-size: 10px; line-height: 13px; }
+.foom-take-status-label i { width: 5px; height: 5px; border-radius: 50%; background: #fa626a; }
+.foom-take-status-time { color: #f1f1f2; font-size: 17px; line-height: 20px; font-weight: 550; font-variant-numeric: tabular-nums; letter-spacing: 0.3px; }
+.foom-take-status[data-paused="true"] .foom-take-status-label i { background: #e5ba75; }
+.foom-take-status[data-compact="true"] { justify-items: center; min-width: 0; padding: 4px 0 6px; }
+.foom-take-status[data-compact="true"] .foom-take-status-label { font-size: 8px; gap: 3px; }
+.foom-take-status[data-compact="true"] .foom-take-status-time { font-size: 12px; letter-spacing: 0; }
+.studio-recorder button.foom-record-action[data-testid][data-phase="recording"] {
+  height: 36px; min-width: 68px; padding: 0 11px; gap: 7px;
+  border-radius: 11px; border-color: #a9515b;
+  background: #44242a; color: #ffd7dc;
+}
+.studio-recorder button.foom-record-action[data-testid][data-phase="recording"][data-compact="true"] {
+  width: 36px; height: 36px; min-width: 36px; padding: 0;
+}
+.studio-recorder button.foom-record-action[data-testid][data-phase="countdown"],
+.studio-recorder button.foom-record-action[data-testid][data-phase="saving"] {
+  background: #232427; border-color: #ffffff25; color: #e1e1e5; min-width: 76px;
+}
+.studio-recorder button.foom-record-action[data-testid][data-phase="countdown"][data-compact="true"],
+.studio-recorder button.foom-record-action[data-testid][data-phase="saving"][data-compact="true"] { min-width: 42px; }
+.studio-recorder .foom-take-controls { gap: 3px; border-left: 1px solid #ffffff14; padding-left: 8px; margin-left: 2px; }
+.studio-recorder .foom-take-controls .foom-recorder-control { width: 34px; min-width: 34px; height: 34px; border-radius: 10px; }
+.studio-recorder [data-vertical="true"] .foom-take-controls { border-left: 0; border-top: 1px solid #ffffff14; padding-left: 0; padding-top: 7px; margin-left: 0; }
+
+.foom-recorder-setting-toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.foom-recorder-setting-toggle {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 8px; min-height: 108px; padding: 12px 6px;
+  border: 1px solid #ffffff12; border-radius: 13px;
+  background: #ffffff05; color: #a7a8ad;
+  font-size: 11px; font-weight: 500; cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.foom-recorder-setting-toggle:hover { background: #ffffff0d; border-color: #ffffff25; }
+.foom-recorder-setting-toggle[aria-pressed="true"] { background: #ffffff0d; color: #f4f4f2; border-color: #ffffff30; }
+.foom-recorder-setting-toggle:focus-visible { outline: 2px solid #d1c9ff; outline-offset: 2px; }
+.foom-recorder-toggle-state { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; }
+.foom-recorder-toggle-state::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #777a7c; }
+[aria-pressed="true"] > .foom-recorder-toggle-state::before { background: #8dd4ae; }
+@media (prefers-reduced-motion: reduce) { .foom-recorder-setting-toggle { transition: none; } }
+
+.foom-position-option {
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 10px 4px; border: 1px solid transparent; border-radius: 10px;
+  background: transparent; color: #b1b2b4; font-size: 11px; text-transform: capitalize; cursor: pointer;
+}
+.foom-position-option:hover { background: #ffffff09; color: #fff; }
+.foom-position-option[aria-pressed="true"] { background: #ffffff12; border-color: #ffffff25; color: #fff; }
+.foom-position-option:focus-visible { outline: 2px solid #d1c9ff; outline-offset: 1px; }
+.foom-position-preview { position: relative; width: 32px; height: 24px; border: 1px solid #777a7c; border-radius: 5px; }
+.foom-position-preview::after { content: ""; position: absolute; border-radius: 3px; background: currentColor; }
+.foom-position-preview[data-edge="top"]::after { width: 14px; height: 3px; top: 3px; left: 8px; }
+.foom-position-preview[data-edge="bottom"]::after { width: 14px; height: 3px; bottom: 3px; left: 8px; }
+.foom-position-preview[data-edge="left"]::after { height: 12px; width: 3px; left: 3px; top: 5px; }
+.foom-position-preview[data-edge="right"]::after { height: 12px; width: 3px; right: 3px; top: 5px; }
+.foom-recorder-settings > button { min-height: 40px; border-radius: 10px; font-size: 12px; }
+.foom-recorder-settings > button > span:first-child { min-width: 0; gap: 7px; }
+.foom-recorder-settings > button > span:last-child { flex-shrink: 0; margin-left: 8px; }
+
+.studio-recorder button.foom-record-action[data-testid] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  min-width: 96px;
+  padding: 0 14px;
+  border: 1px solid #f2686c;
+  border-radius: 13px;
+  background: linear-gradient(180deg, #eb5057, #ce343f);
+  color: #fff;
+  box-shadow: inset 0 1px #ffffff26, 0 3px 8px #0004;
+  font: inherit;
+  cursor: pointer;
+  transition: filter 140ms ease, border-color 140ms ease;
+}
+.studio-recorder button.foom-record-action[data-testid]:hover:not(:disabled) { filter: brightness(1.1); }
+.studio-recorder button.foom-record-action[data-testid]:active:not(:disabled) { filter: brightness(0.95); }
+.studio-recorder button.foom-record-action[data-recording="true"] {
+  background: #321c20;
+  border-color: #87434d;
+  color: #ffe2e5;
+  box-shadow: inset 0 1px #ffffff09;
+}
+.studio-recorder button.foom-record-action[data-recording="true"] svg { color: currentColor; }
+.studio-recorder button.foom-record-action[data-paused="true"] { border-color: #6b5960; color: #e3cdd2; }
+.studio-recorder button.foom-record-action[data-compact="true"] { min-width: 40px; padding: 0 8px; }
+.studio-recorder button.foom-record-action[data-compact="true"][data-recording="true"] {
+  flex-direction: column;
+  height: 50px;
+  gap: 4px;
+}
+.studio-recorder button.foom-record-action:disabled { opacity: 0.65; cursor: wait; }
+.foom-record-action-dot { width: 12px; height: 12px; border-radius: 50%; background: currentColor; }
+.studio-recorder button.foom-record-action[data-idle="true"] {
+  position: relative;
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid #ffffffb3;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 6px #0005;
+}
+.foom-record-reference {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 62px;
+  height: 62px;
+  max-width: none;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  user-select: none;
+}
+.foom-record-action-label { font-size: 12px; font-weight: 650; }
+.foom-record-action-timer { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.foom-record-action[data-compact="true"] .foom-record-action-timer { font-size: 9px; }
+.foom-record-action-countdown { font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.foom-record-action[data-compact="true"] .foom-record-action-countdown { font-size: 9px; }
+.studio-recorder button.foom-record-action[data-compact="true"][aria-busy="true"] {
+  height: 54px;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 4px;
+}
+.foom-record-action[data-compact="true"] .foom-record-action-label { font-size: 9px; }
+@media (prefers-reduced-motion: reduce) { .studio-recorder button.foom-record-action { transition: none; } }
+
+.foom-capture-source {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 9px;
+  height: 42px;
+  max-width: 220px;
+  padding: 3px 8px 3px 4px;
+  border: 1px solid #ffffff17;
+  border-radius: 15px;
+  background: #ffffff06;
+  color: #f4f4f2;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.foom-capture-source:hover:not(:disabled) {
+  background: #ffffff0e;
+  border-color: #ffffff30;
+}
+.foom-capture-source:disabled { opacity: 0.5; cursor: not-allowed; }
+.foom-capture-source-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: linear-gradient(145deg, #333638, #242628);
+  box-shadow: inset 0 1px #ffffff12;
+}
+.foom-capture-source-copy { display: grid; gap: 1px; min-width: 0; }
+.foom-capture-source-kind { font-size: 12px; font-weight: 600; line-height: 15px; }
+.foom-capture-source-name {
+  max-width: 128px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #a7a8ad;
+  font-size: 10px;
+  line-height: 13px;
+}
+.foom-capture-source-change {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-left: 3px;
+  border-radius: 50%;
+  background: #ffffff08;
+  color: #bfc1c4;
+}
+.foom-capture-source[data-compact="true"] {
+  width: 40px;
+  height: 40px;
+  padding: 3px;
+  border-radius: 13px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .foom-capture-source { transition: none; }
+}
+
+.foom-recorder-capsule {
+  --recorder-ink: #f5f5f6;
+  --recorder-muted: #a7a8ad;
+  --recorder-focus: #c5c6ce;
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+  color: var(--recorder-ink);
+  background: linear-gradient(180deg, #171819 0%, #0b0c0d 52%, #070808 100%);
+  border: 1px solid #5b5d60;
+  border-radius: 9999px;
+  padding: 6px 8px;
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 95%),
+    0 0 0 2px rgb(255 255 255 / 18%),
+    0 18px 42px rgb(0 0 0 / 42%),
+    0 2px 8px rgb(0 0 0 / 36%),
+    inset 0 1px 0 rgb(255 255 255 / 17%),
+    inset 0 -1px 0 rgb(0 0 0 / 65%);
+  -webkit-backdrop-filter: blur(26px) saturate(150%);
+  backdrop-filter: blur(26px) saturate(150%);
+  isolation: isolate;
+}
+
+.foom-recorder-grip {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 42px;
+  height: 44px;
+  color: #777a7f;
+  cursor: grab;
+  border-radius: 999px;
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.foom-recorder-grip:active { cursor: grabbing; }
+.foom-recorder-grip:hover { color: var(--recorder-ink); background: rgb(255 255 255 / 6%); }
+
+.foom-recorder-capsule[data-vertical="true"] .foom-recorder-grip {
+  width: 44px;
+  height: 38px;
+}
+
+.foom-recorder-capsule[data-vertical="true"] .foom-recorder-grip svg {
+  rotate: 90deg;
+}
+
+.foom-recorder-capsule button:focus-visible {
+  outline: 2px solid var(--recorder-focus);
+  outline-offset: -3px;
+}
+
+.foom-recorder-separator {
+  width: 1px;
+  height: 36px;
+  background: rgb(255 255 255 / 12%);
+  flex-shrink: 0;
+}
+
+.foom-recorder-separator[data-vertical="true"] {
+  width: 18px;
+  height: 1px;
+}
+
+.foom-recorder-segmented {
+  display: flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 24px;
+  background: rgb(255 255 255 / 3%);
+  border: 1px solid rgb(255 255 255 / 11%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 7%), inset 0 -1px 0 rgb(0 0 0 / 36%);
+}
+
+.foom-recorder-segment {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 44px;
+  padding: 0 13px;
+  border-radius: 18px;
+  border: 1px solid transparent;
+  font-size: 14px;
+  font-weight: 560;
+  color: #c4c5c8;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 140ms ease-out, color 120ms ease-out, border-color 120ms ease-out;
+  white-space: nowrap;
+}
+
+.foom-recorder-segment:hover:not(:disabled) {
+  color: #f5f5f5;
+  background: rgb(255 255 255 / 7%);
+}
+
+.foom-recorder-segment[data-active="true"] {
+  background: linear-gradient(180deg, #383a3e 0%, #292a2d 100%);
+  color: var(--recorder-ink);
+  border-color: rgb(255 255 255 / 9%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 11%), 0 1px 2px rgb(0 0 0 / 22%);
+}
+
+.foom-recorder-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  min-width: 44px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--recorder-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, transform 100ms ease;
+}
+
+.foom-recorder-control[data-has-chevron="true"] {
+  width: 62px;
+  gap: 5px;
+  padding: 0 9px;
+}
+
+.foom-recorder-control:hover:not(:disabled) {
+  background: rgb(255 255 255 / 8%);
+  color: var(--recorder-ink);
+}
+
+.foom-recorder-control:active:not(:disabled),
+.foom-recorder-record-btn:active:not(:disabled),
+.foom-recorder-close-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.foom-recorder-control[aria-pressed="true"],
+.foom-recorder-control[aria-expanded="true"] {
+  background: linear-gradient(180deg, #303236 0%, #222326 100%);
+  border-color: rgb(255 255 255 / 13%);
+  color: #f1f1f2;
+}
+
+.foom-recorder-control:disabled {
+  color: #77787b;
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.foom-recorder-record-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 46px;
+  min-width: 54px;
+  padding: 0 14px;
+  gap: 8px;
+  border-radius: 15px;
+  background: #f5f2ee;
+  color: #242326;
+  border: 1px solid rgb(255 255 255 / 90%);
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color 120ms ease, transform 100ms ease;
+}
+
+.foom-recorder-record-btn:hover:not(:disabled) { background: #fff; }
+
+.foom-recorder-record-btn[data-recording="true"] {
+  background: #392529;
+  border-color: #71404c;
+  color: #ffe9ed;
+}
+
+.foom-recorder-record-btn[data-recording="true"]:hover:not(:disabled) { background: #4b2d34; }
+
+.foom-recorder-capsule[data-vertical="true"] .foom-recorder-record-btn {
+  padding-inline: 6px;
+}
+
+.foom-recorder-record-mark {
+  display: grid;
+  position: relative;
+  width: 21px;
+  height: 21px;
+  flex: none;
+  place-items: center;
+  border: 2px solid #d34c51;
+  border-radius: 50%;
+}
+
+.foom-recorder-record-mark::after {
+  content: "";
+  width: 11px;
+  height: 11px;
+  background: #d34c51;
+  border-radius: inherit;
+}
+
+.foom-recorder-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 3%);
+  border: 1px solid rgb(255 255 255 / 5%);
+  color: #a3a4a8;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, transform 100ms ease;
+}
+
+.foom-recorder-close-btn:hover:not(:disabled) {
+  background: rgb(255 255 255 / 9%);
+  color: #f5f5f5;
+}
+
+.foom-recorder-close-btn:disabled {
+  color: #77787b;
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .foom-recorder-capsule,
+  .foom-recorder-segment,
+  .foom-recorder-control,
+  .foom-recorder-record-btn,
+  .foom-recorder-close-btn {
+    transition: none;
+  }
+}
+
+/* The recording dock uses a compact black capsule on every screen edge. */
+.studio-recorder .foom-recorder-capsule[data-tray-layout] {
+  --recorder-ink: #f4f4f2;
+  --recorder-muted: #b1b2b4;
+  --recorder-focus: #d1c9ff;
+  background: linear-gradient(180deg, #1b1c1d 0%, #101111 56%, #0c0d0d 100%);
+  border: 1px solid #464849;
+  border-radius: 9999px;
+  padding: 5px 8px;
+  gap: 6px;
+  box-shadow: 0 0 0 1px #080909, 0 12px 28px #0006, inset 0 1px #ffffff16;
+}
+.studio-recorder .foom-recorder-capsule[data-vertical="true"] {
+  padding: 8px 5px;
+}
+.studio-recorder .foom-recorder-grip {
+  width: 28px;
+  height: 38px;
+  color: #777a7c;
+  border-radius: 999px;
+}
+.studio-recorder .foom-recorder-separator {
+  height: 26px;
+  background: #ffffff1c;
+}
+.studio-recorder .foom-recorder-separator[data-vertical="true"] {
+  width: 22px;
+  height: 1px;
+}
+.studio-recorder .foom-recorder-control,
+.studio-recorder .foom-recorder-close-btn {
+  height: 38px;
+  min-width: 38px;
+  width: 38px;
+  border-radius: 999px;
+  color: var(--recorder-muted);
+}
+.studio-recorder .foom-recorder-control:hover:not(:disabled),
+.studio-recorder .foom-recorder-close-btn:hover:not(:disabled) {
+  color: #fff;
+  background: #ffffff12;
+}
+.studio-recorder .foom-recorder-control[aria-pressed="true"],
+.studio-recorder .foom-recorder-control[aria-expanded="true"] {
+  color: #f4f4f2;
+  background: #292b2c;
+  border-color: #ffffff20;
+}
+.studio-recorder .foom-recorder-record-btn,
+.studio-recorder [data-testid="launch-record-button"] {
+  height: 38px;
+  min-width: 44px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: #f1efeb;
+  border: 1px solid #fff8;
+  box-shadow: inset 0 1px #fff9, 0 2px 5px #0005;
+}
+.studio-recorder [data-testid="launch-record-button"][data-recording="true"] {
+  background: #392529;
+  border-color: #71404c;
+}
+.studio-recorder [data-testid="launch-record-button"][data-recording="true"] svg {
+  color: #ff8799;
+}

@@ -52,11 +52,11 @@ impl GlobalRecordingShortcutService {
             let thread_id = ready_receiver
                 .recv()
                 .expect("recording shortcut thread failed to initialize");
-            return Self {
+            Self {
                 thread_id,
                 sender,
                 worker: Mutex::new(Some(worker)),
-            };
+            }
         }
 
         #[cfg(not(windows))]
@@ -85,9 +85,9 @@ impl GlobalRecordingShortcutService {
                 .send(HotkeyCommand::Set(shortcut, reply_sender))
                 .map_err(|_| "Global shortcut service is not running".to_string())?;
             post_hotkey_message(self.thread_id)?;
-            return reply_receiver
+            reply_receiver
                 .recv_timeout(Duration::from_secs(3))
-                .map_err(|_| "Timed out while registering the global shortcut".to_string())?;
+                .map_err(|_| "Timed out while registering the global shortcut".to_string())?
         }
 
         #[cfg(not(windows))]

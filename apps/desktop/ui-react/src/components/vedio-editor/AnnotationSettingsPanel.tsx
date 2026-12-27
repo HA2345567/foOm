@@ -13,7 +13,7 @@ import {
 	Underline,
 	Upload,
 	X,
-} from "lucide-react";
+} from "@/components/icons/MacIcons";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";

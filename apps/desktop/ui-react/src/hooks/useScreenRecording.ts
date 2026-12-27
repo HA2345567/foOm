@@ -1,6 +1,6 @@
 /**
  * @file useScreenRecording.ts
- * @description High-Performance Recording Lifecycle Hook for foOom Screen Recorder.
+ * @description High-Performance Recording Lifecycle Hook for foOm Screen Recorder.
  *
  * Performance Contract:
  * - rAF vs setInterval guard: rAF when active tab, setInterval when hidden tab. NEVER both.

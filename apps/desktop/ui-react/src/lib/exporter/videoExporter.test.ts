@@ -110,6 +110,18 @@ describe("isSourceCopyFastPathEligible", () => {
 });
 
 describe("getSourceCopyFastPathBlockers", () => {
+	it("renders active voice cleanup instead of silently copying unchanged audio", () => {
+		const videoInfo = { width: 1920, height: 1080 };
+		expect(getSourceCopyFastPathBlockers(createConfig({
+			noiseReduction: { enabled: true, amount: 0.8 },
+		}), videoInfo)).toContain("voice cleanup is enabled");
+		expect(isSourceCopyFastPathEligible(createConfig({
+			noiseReduction: { enabled: true, amount: 0 },
+		}), videoInfo)).toBe(true);
+		expect(isSourceCopyFastPathEligible(createConfig({
+			noiseReduction: { enabled: false, amount: 1 },
+		}), videoInfo)).toBe(true);
+	});
 	it("requires resampling when the requested frame rate differs from the source", () => {
 		expect(
 			getSourceCopyFastPathBlockers(createConfig({ frameRate: 30 }), {

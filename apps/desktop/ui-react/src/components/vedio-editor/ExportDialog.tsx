@@ -1,7 +1,8 @@
-import { Download, Film, Image, Loader2, X } from "lucide-react";
+import { Download, Film, Image, Loader2, X } from "@/components/icons/MacIcons";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useScopedT } from "@/contexts/I18nContext";
+import { MP4_EXPORT_PRESETS } from '@/lib/exporter/mp4ExportSettings';
 import { cn } from "@/lib/utils";
 import type { ExportFormat, ExportProgress, ExportQuality } from "@/lib/exporter";
 
@@ -22,15 +23,7 @@ interface ExportDialogProps {
   onShowInFolder?: () => void;
 }
 
-const EXPORT_QUALITY_OPTIONS: Array<{
-  value: ExportQuality;
-  label: string;
-  summary: string;
-}> = [
-  { value: "medium", label: "720p", summary: "720p short side • 60 FPS" },
-  { value: "good", label: "Medium", summary: "Full HD 1080p • 60 FPS • High Quality" },
-  { value: "source", label: "Source", summary: "Source-based dimensions • 60 FPS" },
-];
+const EXPORT_QUALITY_OPTIONS = MP4_EXPORT_PRESETS;
 
 export function ExportDialog({
   isOpen,
@@ -87,7 +80,7 @@ export function ExportDialog({
     if (error) return t("export.tryAgain");
     if (isPreparingExport) return "Choose where to save your video.";
     if (isCompiling || isFinalizing) {
-      if (exportFormat === "mp4") {
+      if (exportFormat === "mp4" || exportFormat === "webm") {
         return t("export.finalizingVideo");
       }
       if (renderProgress !== undefined && renderProgress > 0) {
@@ -102,7 +95,7 @@ export function ExportDialog({
   const getTitle = () => {
     if (error) return t("export.failed");
     if (isPreparingExport) return "Choose save location";
-    if (isFinalizing && exportFormat === "mp4") return t("export.finalizingVideoTitle");
+    if (isFinalizing && (exportFormat === "mp4" || exportFormat === "webm")) return t("export.finalizingVideoTitle");
     if (isCompiling || isFinalizing) return t("export.compilingGif");
     return t("export.exportingFormat", { format: formatLabel });
   };
@@ -183,15 +176,15 @@ export function ExportDialog({
 
         {!isExporting && !isPreparingExport && !progress && !error && !showSuccess && (
           <div className="space-y-4">
-            <div className="grid grid-cols-2 rounded-md bg-[#2A2727] p-1">
+            <div className="grid grid-cols-3 rounded-lg bg-white/[0.05] border border-white/[0.08] p-1">
               <button
                 type="button"
                 onClick={() => onExportFormatChange?.("mp4")}
                 className={cn(
-                  "flex h-9 items-center justify-center gap-2 rounded text-sm font-semibold transition-colors",
+                  "flex h-9 items-center justify-center gap-2 rounded-md text-sm font-semibold transition-colors",
                   exportFormat === "mp4"
-                    ? "bg-black text-white"
-                    : "text-slate-400 hover:text-slate-100",
+                    ? "bg-white/15 text-white shadow-sm border border-white/10"
+                    : "text-slate-400 hover:text-slate-100 hover:bg-white/[0.05]",
                 )}
               >
                 <Film className="h-4 w-4" />
@@ -199,12 +192,25 @@ export function ExportDialog({
               </button>
               <button
                 type="button"
+                onClick={() => onExportFormatChange?.("webm")}
+                className={cn(
+                  "flex h-9 items-center justify-center gap-2 rounded-md text-sm font-semibold transition-colors",
+                  exportFormat === "webm"
+                    ? "bg-white/15 text-white shadow-sm border border-white/10"
+                    : "text-slate-400 hover:text-slate-100 hover:bg-white/[0.05]",
+                )}
+              >
+                <Film className="h-4 w-4" />
+                WebM
+              </button>
+              <button
+                type="button"
                 onClick={() => onExportFormatChange?.("gif")}
                 className={cn(
-                  "flex h-9 items-center justify-center gap-2 rounded text-sm font-semibold transition-colors",
+                  "flex h-9 items-center justify-center gap-2 rounded-md text-sm font-semibold transition-colors",
                   exportFormat === "gif"
-                    ? "bg-black text-white"
-                    : "text-slate-400 hover:text-slate-100",
+                    ? "bg-white/15 text-white shadow-sm border border-white/10"
+                    : "text-slate-400 hover:text-slate-100 hover:bg-white/[0.05]",
                 )}
               >
                 <Image className="h-4 w-4" />
@@ -212,9 +218,9 @@ export function ExportDialog({
               </button>
             </div>
 
-            {exportFormat === "mp4" && (
+            {(exportFormat === "mp4" || exportFormat === "webm") && (
               <>
-                <div className="grid grid-cols-3 rounded-md bg-[#2A2727] p-1">
+                <div className="grid grid-cols-3 rounded-md bg-[var(--bg-elevated,#1e1e1e)] border border-[var(--border-subtle,rgba(255,255,255,0.08))] p-1">
                   {EXPORT_QUALITY_OPTIONS.map((option) => (
                     <button
                       key={option.value}
@@ -223,8 +229,8 @@ export function ExportDialog({
                       className={cn(
                         "h-9 rounded text-xs font-semibold transition-colors",
                         exportQuality === option.value
-                          ? "bg-black text-white"
-                          : "text-slate-400 hover:text-slate-100",
+                          ? "bg-[var(--bg-canvas,#0d0d0d)] text-[var(--text-primary,#f5f5f5)]"
+                          : "text-[var(--text-muted,#a3a3a3)] hover:text-[var(--text-primary,#f5f5f5)]",
                       )}
                     >
                       {option.label}
@@ -244,7 +250,7 @@ export function ExportDialog({
             <Button
               type="button"
               onClick={onStartExport}
-              className="h-9 w-full rounded-md bg-white text-sm font-semibold text-[#18181B] hover:bg-zinc-200"
+              className="h-9 w-full rounded-md bg-[var(--text-primary,#f5f5f5)] text-sm font-semibold text-[var(--bg-canvas,#0d0d0d)] hover:bg-zinc-200"
             >
               <Download className="mr-2 h-4 w-4" />
               {exportFormat === "gif" ? "Export GIF" : "Export Video"}
@@ -331,7 +337,7 @@ export function ExportDialog({
                   {isCompiling || isFinalizing ? t("export.status") : t("export.format")}
                 </div>
                 <div className="text-slate-200 font-medium text-sm">
-                  {isFinalizing && exportFormat === "mp4"
+                  {isFinalizing && (exportFormat === "mp4" || exportFormat === "webm")
                     ? t("export.finalizing")
                     : isCompiling || isFinalizing
                       ? t("export.compilingStatus")

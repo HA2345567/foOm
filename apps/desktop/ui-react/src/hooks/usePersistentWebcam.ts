@@ -1,6 +1,6 @@
 /**
  * @file usePersistentWebcam.ts
- * @description Tab-switch persistent webcam hook for foOom Screen Recorder.
+ * @description Tab-switch persistent webcam hook for foOm Screen Recorder.
  *
  * Fixes:
  * - FIX 1: Force video.play() on document visibilitychange return.
@@ -23,6 +23,8 @@ export function usePersistentWebcam(enabled: boolean = false) {
   const [isActive, setIsActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  streamRef.current = stream;
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const keepaliveCanvasRef = useRef<OffscreenCanvas | HTMLCanvasElement | null>(null);
@@ -30,8 +32,9 @@ export function usePersistentWebcam(enabled: boolean = false) {
   // Initialize webcam stream
   useEffect(() => {
     if (!enabled) {
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
         setStream(null);
       }
       setIsActive(false);
@@ -39,6 +42,7 @@ export function usePersistentWebcam(enabled: boolean = false) {
     }
 
     let isMounted = true;
+    let acquiredStream: MediaStream | null = null;
     async function startWebcam() {
       try {
         const mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -51,6 +55,7 @@ export function usePersistentWebcam(enabled: boolean = false) {
           return;
         }
 
+        acquiredStream = mediaStream;
         setStream(mediaStream);
         setIsActive(true);
         setError(null);
@@ -72,8 +77,8 @@ export function usePersistentWebcam(enabled: boolean = false) {
 
     return () => {
       isMounted = false;
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
+      if (acquiredStream) {
+        acquiredStream.getTracks().forEach((track) => track.stop());
       }
     };
   }, [enabled]);
