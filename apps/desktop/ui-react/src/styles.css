@@ -1,22 +1,25 @@
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap");
+@import "./design-tokens.css";
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "./desktop-chrome.css";
 
 @custom-variant dark {
   &: is(.dark *);
 }
 
 @theme inline {
-  --radius-sm: 2px;
-  --radius-md: 4px;
-  --radius-lg: 8px;
-  --radius-xl: 12px;
-  --radius-2xl: 16px;
+  --radius-sm: 0.5rem;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 1.25rem;
+  --radius-2xl: 50%;
   --radius-3xl: 24px;
   --radius-pill: 9999px;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
   --color-primary: var(--primary);
@@ -33,9 +36,17 @@
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
 
-  --font-display: "Inter", system-ui, sans-serif;
-  --font-body: "Inter", system-ui, sans-serif;
-  --font-brand: "Outfit", system-ui, sans-serif;
+  --font-display: Roboto, Arial, sans-serif;
+  --font-body: Roboto, Arial, sans-serif;
+  --font-brand: Roboto, Arial, sans-serif;
+  --text-xs: var(--font-size-xs);
+  --text-sm: var(--font-size-sm);
+  --text-base: var(--font-size-base);
+  --text-lg: var(--font-size-lg);
+  --text-xl: var(--font-size-xl);
+  --text-2xl: var(--font-size-2xl);
+  --text-3xl: var(--font-size-3xl);
+  --text-4xl: var(--font-size-4xl);
 }
 
 html {
@@ -58,41 +69,28 @@ html.hide-cursor *::after {
 }
 
 :root {
-  /* foOom Studio: black and neutral gray. */
-  --background: #101010;
-  --foreground: #f4f4f4;
-  /* Refined off-white from user request */
-
-  --card: #191919;
-  --card-foreground: #ffffff;
-
-  --primary: #eeeeee;
-  --primary-foreground: #171717;
-
-  --secondary: #222222;
-  --secondary-foreground: #d4d4d4;
-
-  --muted: #222222;
-  --muted-foreground: #a3a3a3;
-
-  --accent: #cccccc;
-  --accent-foreground: #1e1e1e;
-
-  --border: rgba(255, 255, 255, 0.1);
-  --input: rgba(255, 255, 255, 0.05);
-  --ring: rgba(255, 255, 255, 0.2);
-  --destructive: #7f7f7f;
-  --destructive-foreground: #ffffff;
-
-  /* Cal.com 11-Shadow System (adapted for Dark Mode) */
-  --shadow-ring: 0px 0px 0px 1px rgba(255, 255, 255, 0.1);
-  --shadow-soft: 0px 4px 8px rgba(0, 0, 0, 0.5);
-  --shadow-contact: 0px 1px 5px -4px rgba(0, 0, 0, 0.8);
-
-  /* Layered Shadow Composition */
-  --shadow-card: var(--shadow-ring), var(--shadow-soft), var(--shadow-contact);
-  --shadow-card-hover: 0px 0px 0px 1px rgba(255, 255, 255, 0.2), 0px 8px 24px rgba(0, 0, 0, 0.6);
-  --shadow-button: 0px 0px 0px 1px rgba(255, 255, 255, 0.15), 0px 2px 4px rgba(0, 0, 0, 0.4);
+  --background: var(--surface-base);
+  --foreground: var(--text-strong);
+  --card: var(--surface-panel);
+  --card-foreground: var(--text-strong);
+  --popover: var(--surface-raised);
+  --popover-foreground: var(--text-strong);
+  --primary: var(--color-primary-100);
+  --primary-foreground: var(--surface-base);
+  --secondary: var(--surface-raised);
+  --secondary-foreground: var(--text-body);
+  --muted: var(--surface-raised);
+  --muted-foreground: var(--text-muted);
+  --accent: var(--surface-hover);
+  --accent-foreground: var(--text-strong);
+  --border: var(--line-subtle);
+  --input: var(--line-strong);
+  --ring: var(--color-primary-300);
+  --destructive: var(--color-error);
+  --destructive-foreground: var(--surface-base);
+  --shadow-card: var(--shadow-sm);
+  --shadow-card-hover: var(--shadow-md);
+  --shadow-button: var(--shadow-sm);
 }
 
 @layer base {
@@ -189,7 +187,7 @@ html.hide-cursor *::after {
 
   .custom-scrollbar::-webkit-scrollbar-thumb {
     background: rgba(255, 255, 255, 0.15);
-    border-radius: 9999px;
+    border-radius: var(--radius-full);
   }
 
   .custom-scrollbar::-webkit-scrollbar-thumb:hover {
@@ -200,7 +198,12 @@ html.hide-cursor *::after {
     background:
       radial-gradient(circle at 18% 0%, rgba(255, 255, 255, 0.055), transparent 34%),
       radial-gradient(circle at 82% 12%, rgba(120, 120, 130, 0.08), transparent 28%),
-      linear-gradient(180deg, #050505 0%, #090909 48%, #050505 100%);
+      linear-gradient(
+        180deg,
+        var(--surface-base) 0%,
+        var(--surface-base) 48%,
+        var(--surface-base) 100%
+      );
   }
 
   .editor-topbar {
@@ -216,7 +219,7 @@ html.hide-cursor *::after {
     justify-content: center;
     color: rgba(245, 245, 245, 0.52);
     border: 1px solid transparent;
-    border-radius: 7px;
+    border-radius: var(--radius-sm);
     padding-inline: 9px;
     line-height: 1;
     white-space: nowrap;
@@ -237,21 +240,22 @@ html.hide-cursor *::after {
     line-height: 1;
     white-space: nowrap;
     min-width: max-content;
-    background: linear-gradient(180deg, #868686 0%, #6d6d6d 100%);
+    background: linear-gradient(180deg, var(--color-primary-500) 0%, var(--color-primary-600) 100%);
     box-shadow:
       0 8px 22px rgba(239, 47, 47, 0.24),
       inset 0 1px 0 rgba(255, 255, 255, 0.28);
   }
 
   .editor-export-action:hover {
-    background: linear-gradient(180deg, #919191 0%, #747474 100%);
+    background: linear-gradient(180deg, var(--text-muted) 0%, var(--color-primary-600) 100%);
   }
 
   .editor-main-deck,
   .editor-timeline-panel,
   .editor-settings-rail {
     background:
-      linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.012)), #050505;
+      linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.012)),
+      var(--surface-base);
     border: 1px solid rgba(255, 255, 255, 0.075);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.045),
@@ -274,8 +278,6 @@ html.hide-cursor *::after {
       0 22px 60px rgba(0, 0, 0, 0.32);
   }
 
-
-
   .editor-inspector-shell {
     background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0));
   }
@@ -293,7 +295,7 @@ html.hide-cursor *::after {
     background:
       linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.018)),
       rgba(0, 0, 0, 0.18);
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     padding: 12px;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
   }
@@ -302,7 +304,7 @@ html.hide-cursor *::after {
     position: relative;
     width: 54px;
     height: 54px;
-    border-radius: 10px;
+    border-radius: var(--radius-md);
   }
 
   .foom-video-loader div {
@@ -313,7 +315,7 @@ html.hide-cursor *::after {
     left: 50%;
     top: 30%;
     opacity: 0;
-    border-radius: 50px;
+    border-radius: var(--radius-full);
     box-shadow: 0 0 3px rgba(0, 0, 0, 0.2);
     animation: foom-video-loader-fade 1s linear infinite;
   }

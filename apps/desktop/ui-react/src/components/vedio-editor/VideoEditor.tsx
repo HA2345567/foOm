@@ -1,7 +1,12 @@
+import { analyzeCameraFaces } from "@/lib/cameraFaceTrack";
 import { SoundtrackPreview } from "./SoundtrackPreview";
 import { NoiseReductionPreview } from "./NoiseReductionPreview";
 import type { Soundtrack } from "@/lib/soundtrack";
 import { captionsToSrt, retimeCaptions } from "@/lib/captionExport";
+import { normalizeTrimRegions } from "@/lib/exporter/trimRegions";
+import { applyRippleShift } from "./timeline/rippleUtils";
+import type { LoupeRegion } from "./types";
+import { shortcutEventsToAnnotations, type ShortcutTelemetryEvent } from "@/lib/shortcutOverlay";
 import { CAPTION_MODEL_NOTICE } from "@/lib/localTranscription";
 import type { Span } from "dnd-timeline";
 import "./editor-studio.css";
@@ -15,7 +20,10 @@ import {
   Image as ImageIcon,
   Download,
   Settings2,
-} from "lucide-react";
+  Sparkles,
+  Undo2,
+  Redo2,
+} from "@/components/icons/MacIcons";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Panel, Group as PanelGroup, Separator as PanelResizeHandle } from "react-resizable-panels";
 import { toast } from "sonner";
@@ -99,6 +107,7 @@ import {
 } from "./editorDefaults";
 import PlaybackControls from "./PlaybackControls";
 import {
+  clearRecoverySnapshot,
   createProjectData,
   createProjectSnapshot,
   deriveNextId,
@@ -106,16 +115,21 @@ import {
   hasProjectUnsavedChanges,
   normalizeProjectEditor,
   resolveProjectMedia,
+  saveRecoverySnapshot,
   toFileUrl,
   validateProjectData,
 } from "./projectPersistence";
-import { SettingsPanel, type SettingsPanelMode } from "./SettingsPanel";
+import { SettingsPanel } from "./SettingsPanel";
 import { LayoutControls } from "./LayoutControls";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import TimelineEditor from "./timeline/TimelineEditor";
 import { buildAutoZoomSuggestions } from "./timeline/zoomSuggestionUtils";
+import { MOTION_PRESETS } from "@/lib/motion/config";
+import { planZooms } from "@/lib/motion/planner";
+import { buildMotionZoomRegions, retimeZoomRegion } from "@/lib/motion/editor";
+import { samplePlannedCamera } from "@/lib/motion/camera";
 import {
   type AnnotationRegion,
   type BlurData,
@@ -222,10 +236,13 @@ export default function VideoEditor() {
   const {
     zoomRegions,
     autoZoomEnabled,
+    motionPreset,
+    deletedMotionAnchors,
     autoFocusAll,
     trimRegions,
     speedRegions,
     annotationRegions,
+    cameraLayoutRegions,
     cropRegion,
     wallpaper,
     shadowIntensity,
@@ -240,12 +257,15 @@ export default function VideoEditor() {
     webcamMaskShape,
     webcamMirrored,
     webcamReactiveZoom,
+      webcamFaceTrack,
+      webcamColorGrading,
     webcamSizePreset,
     webcamPosition,
+    threeDRotationPreset = null,
+    threeDReflection = 0,
   } = editorState;
 
   // Non-undoable state
-  const [inspectorMode, setInspectorMode] = useState<SettingsPanelMode>("background");
   const [videoPath, setVideoPath] = useState<string | null>(null);
   const [videoSourcePath, setVideoSourcePath] = useState<string | null>(null);
   const [webcamVideoPath, setWebcamVideoPath] = useState<string | null>(null);
@@ -296,6 +316,44 @@ export default function VideoEditor() {
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [showExportDialog, setShowExportDialog] = useState(false);
+  const [rippleEdit, setRippleEdit] = useState(false);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [customProjectTitle, setCustomProjectTitle] = useState<string | null>(null);
+  const [isEditingTitle, setIsEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [backgroundOpacity, setBackgroundOpacity] = useState(1);
+  const [backgroundFit, setBackgroundFit] = useState<"cover" | "contain" | "fill">("cover");
+  const [frameBorderWidth, setFrameBorderWidth] = useState(0);
+  const [frameBorderColor, setFrameBorderColor] = useState("#ffffff");
+  const [frameBorderOpacity, setFrameBorderOpacity] = useState(0.25);
+  const [loupeRegions, setLoupeRegions] = useState<LoupeRegion[]>([]);
+  const [selectedLoupeId, setSelectedLoupeId] = useState<string | null>(null);
+  const [recentProjects, setRecentProjects] = useState<Array<{ id?: string; title?: string; path: string }>>(() => {
+    try {
+      const raw = localStorage.getItem("foom-recent-projects");
+      return raw ? (JSON.parse(raw) as Array<{ id?: string; title?: string; path: string }>) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    if (!videoPath || duration <= 0) return;
+    try {
+      const raw = localStorage.getItem("foom-pending-shortcut-events");
+      if (!raw) return;
+      localStorage.removeItem("foom-pending-shortcut-events");
+      const events = JSON.parse(raw) as ShortcutTelemetryEvent[];
+      const annotations = shortcutEventsToAnnotations(events, Math.round(duration * 1000));
+      if (annotations.length > 0) {
+        pushState((prev) => ({
+          annotationRegions: [...prev.annotationRegions, ...annotations],
+        }));
+      }
+    } catch {
+      // Ignore malformed pending shortcut telemetry.
+    }
+  }, [duration, pushState, videoPath]);
   const [exportQuality, setExportQuality] = useState<ExportQuality>(
     DEFAULT_EXPORT_SETTINGS.quality,
   );
@@ -333,8 +391,18 @@ export default function VideoEditor() {
     loading: cursorTelemetryLoading,
     error: cursorTelemetryError,
   } = useCursorTelemetry(cursorTelemetrySourcePath);
-  const { data: cursorRecordingData, error: cursorRecordingDataError } =
+  const { data: cursorRecordingData, error: cursorRecordingDataError, loading: motionLoading } =
     useCursorRecordingData(cursorTelemetrySourcePath);
+  const motion = cursorRecordingData?.motion;
+  const [showMotionDebug, setShowMotionDebug] = useState(false);
+  const debugPose = showMotionDebug ? samplePlannedCamera(zoomRegions, currentTime * 1000) : null;
+  const debugRegion = showMotionDebug ? zoomRegions.find(region =>
+    region.motionReason && currentTime * 1000 >= region.startMs && currentTime * 1000 < region.endMs
+  ) : null;
+  const debugEvent = showMotionDebug ? motion?.events.reduce<typeof motion.events[number] | null>(
+    (last, event) => event.type !== "move" && event.timeMs <= currentTime * 1000 ? event : last,
+    null,
+  ) : null;
   const cursorClickTimestamps = useMemo<number[]>(() => {
     const recordingClicks =
       cursorRecordingData?.samples
@@ -445,6 +513,14 @@ export default function VideoEditor() {
   const isExportStartingRef = useRef(false);
   const [isAutoCaptioning, setIsAutoCaptioning] = useState(false);
   const [isRemovingSilence, setIsRemovingSilence] = useState(false);
+  const [analyzingCameraFaces, setAnalyzingCameraFaces] = useState(false);
+  const cameraFaceAnalysis = useRef<AbortController | null>(null);
+  const cameraAnalysisTake = useRef(videoPath);
+  cameraAnalysisTake.current = videoPath;
+  useEffect(() => {
+    setAnalyzingCameraFaces(false);
+    return () => cameraFaceAnalysis.current?.abort();
+  }, [videoPath, webcamVideoPath]);
   const [showAutoCaptionsDialog, setShowAutoCaptionsDialog] = useState(false);
   const [captionWordsMin, setCaptionWordsMin] = useState(2);
   const [captionWordsMax, setCaptionWordsMax] = useState(7);
@@ -536,17 +612,24 @@ export default function VideoEditor() {
         cropRegion: normalizedEditor.cropRegion,
         zoomRegions: normalizedEditor.zoomRegions,
         autoZoomEnabled: normalizedEditor.autoZoomEnabled,
+        motionPreset: normalizedEditor.motionPreset,
+        deletedMotionAnchors: normalizedEditor.deletedMotionAnchors,
         autoFocusAll: normalizedEditor.autoFocusAll,
         trimRegions: normalizedEditor.trimRegions,
         speedRegions: normalizedEditor.speedRegions,
         annotationRegions: normalizedEditor.annotationRegions,
+        cameraLayoutRegions: normalizedEditor.cameraLayoutRegions ?? [],
         aspectRatio: normalizedEditor.aspectRatio,
         webcamLayoutPreset: normalizedEditor.webcamLayoutPreset,
         webcamMaskShape: normalizedEditor.webcamMaskShape,
         webcamMirrored: normalizedEditor.webcamMirrored,
         webcamReactiveZoom: normalizedEditor.webcamReactiveZoom,
+      webcamFaceTrack: normalizedEditor.webcamFaceTrack,
+      webcamColorGrading: normalizedEditor.webcamColorGrading,
         webcamSizePreset: normalizedEditor.webcamSizePreset,
         webcamPosition: normalizedEditor.webcamPosition,
+        threeDRotationPreset: normalizedEditor.threeDRotationPreset ?? null,
+        threeDReflection: normalizedEditor.threeDReflection ?? 0,
       });
       setExportQuality(normalizedEditor.exportQuality);
       setExportFormat(normalizedEditor.exportFormat);
@@ -623,17 +706,24 @@ export default function VideoEditor() {
       cropRegion,
       zoomRegions,
       autoZoomEnabled,
+      motionPreset,
+      deletedMotionAnchors,
       autoFocusAll,
       trimRegions,
       speedRegions,
       annotationRegions,
+      cameraLayoutRegions,
       aspectRatio,
       webcamLayoutPreset,
       webcamMaskShape,
       webcamMirrored,
       webcamReactiveZoom,
+      webcamFaceTrack,
+      webcamColorGrading,
       webcamSizePreset,
       webcamPosition,
+      threeDRotationPreset,
+      threeDReflection,
       exportQuality,
       exportFormat,
       gifFrameRate,
@@ -671,17 +761,24 @@ export default function VideoEditor() {
     cropRegion,
     zoomRegions,
     autoZoomEnabled,
+    motionPreset,
+    deletedMotionAnchors,
     autoFocusAll,
     trimRegions,
     speedRegions,
     annotationRegions,
+    cameraLayoutRegions,
     aspectRatio,
     webcamLayoutPreset,
     webcamMaskShape,
     webcamMirrored,
     webcamReactiveZoom,
+      webcamFaceTrack,
+      webcamColorGrading,
     webcamSizePreset,
     webcamPosition,
+    threeDRotationPreset,
+    threeDReflection,
     exportQuality,
     exportFormat,
     gifFrameRate,
@@ -767,6 +864,7 @@ export default function VideoEditor() {
     updateState({
       padding: prefs.padding,
       aspectRatio: prefs.aspectRatio,
+      wallpaper: prefs.wallpaper,
     });
     setExportQuality(prefs.exportQuality);
     setExportFormat(prefs.exportFormat);
@@ -776,8 +874,17 @@ export default function VideoEditor() {
   // Auto-save user preferences when settings change
   useEffect(() => {
     if (!prefsHydrated) return;
-    saveUserPreferences({ padding, aspectRatio, exportQuality, exportFormat });
-  }, [prefsHydrated, padding, aspectRatio, exportQuality, exportFormat]);
+    saveUserPreferences({ padding, aspectRatio, wallpaper, exportQuality, exportFormat });
+  }, [prefsHydrated, padding, aspectRatio, wallpaper, exportQuality, exportFormat]);
+
+  // Debounced crash-recovery snapshot while editing
+  useEffect(() => {
+    if (!videoPath || !currentProjectSnapshot || !hasUnsavedChanges) return;
+    const timer = window.setTimeout(() => {
+      saveRecoverySnapshot(currentProjectSnapshot);
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [videoPath, currentProjectSnapshot, hasUnsavedChanges]);
 
   const saveProject = useCallback(
     async (forceSaveAs: boolean) => {
@@ -803,15 +910,20 @@ export default function VideoEditor() {
         cropRegion,
         zoomRegions,
         autoZoomEnabled,
+        motionPreset,
+        deletedMotionAnchors,
         autoFocusAll,
         trimRegions,
         speedRegions,
         annotationRegions,
+        cameraLayoutRegions,
         aspectRatio,
         webcamLayoutPreset,
         webcamMaskShape,
         webcamMirrored,
         webcamReactiveZoom,
+      webcamFaceTrack,
+      webcamColorGrading,
         webcamSizePreset,
         webcamPosition,
         exportQuality,
@@ -883,15 +995,20 @@ export default function VideoEditor() {
       cropRegion,
       zoomRegions,
       autoZoomEnabled,
+      motionPreset,
+      deletedMotionAnchors,
       autoFocusAll,
       trimRegions,
       speedRegions,
       annotationRegions,
+      cameraLayoutRegions,
       aspectRatio,
       webcamLayoutPreset,
       webcamMaskShape,
       webcamMirrored,
       webcamReactiveZoom,
+      webcamFaceTrack,
+      webcamColorGrading,
       webcamSizePreset,
       webcamPosition,
       exportQuality,
@@ -1217,8 +1334,15 @@ export default function VideoEditor() {
   // Builds fresh "auto" zoom regions from cursor telemetry without overlapping
   // existing ones. Used by both the on-load auto-suggest pass and the wand toggle.
   const buildAutoZoomRegions = useCallback(
-    (existingRegions: ZoomRegion[]): ZoomRegion[] => {
+    (existingRegions: ZoomRegion[], preset = motionPreset): ZoomRegion[] => {
       const totalMs = Math.round(duration * 1000);
+      if (motion) {
+        return buildMotionZoomRegions(planZooms(motion.events, totalMs, MOTION_PRESETS[preset]),
+          existingRegions, deletedMotionAnchors, {
+            nextId: () => `zoom-${nextZoomIdRef.current++}`,
+            depth: DEFAULT_ZOOM_DEPTH, followCursor: autoFocusAll,
+          });
+      }
       const suggestions = buildAutoZoomSuggestions({
         cursorTelemetry,
         totalMs,
@@ -1240,23 +1364,18 @@ export default function VideoEditor() {
         source: "auto" as const,
       }));
     },
-		[cursorTelemetry, duration, autoFocusAll],
+		[cursorTelemetry, duration, autoFocusAll, motion, motionPreset, deletedMotionAnchors],
   );
 
-  // Auto-suggest zooms once per fresh recording (no existing zooms, telemetry
-  // available, wand enabled). Loaded projects are marked processed elsewhere so
+  // Auto-suggest zooms once per fresh recording after telemetry loads.
+  // Loaded projects are marked processed elsewhere so
   // they're never touched. The ref guard runs this once per source and survives undo.
   const autoProcessedSourceRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!autoZoomEnabled || !cursorTelemetrySourcePath || cursorTelemetryLoading) return;
+    if (!autoZoomEnabled || !cursorTelemetrySourcePath || cursorTelemetryLoading || motionLoading) return;
     if (autoProcessedSourceRef.current === cursorTelemetrySourcePath) return;
-    if (cursorTelemetry.length < 2 || duration <= 0) return;
-    // Only auto-suggest for a fresh recording; don't disturb existing zooms.
-    if (zoomRegions.length > 0) {
-      autoProcessedSourceRef.current = cursorTelemetrySourcePath;
-      return;
-    }
-    const newRegions = buildAutoZoomRegions([]);
+    if ((!motion && cursorTelemetry.length === 0) || duration <= 0) return;
+    const newRegions = buildAutoZoomRegions(zoomRegions);
     autoProcessedSourceRef.current = cursorTelemetrySourcePath;
     if (newRegions.length === 0) return;
     pushState((prev) => ({ zoomRegions: [...prev.zoomRegions, ...newRegions] }));
@@ -1265,6 +1384,8 @@ export default function VideoEditor() {
     cursorTelemetrySourcePath,
     cursorTelemetry,
     cursorTelemetryLoading,
+    motionLoading,
+    motion,
     duration,
     zoomRegions,
     buildAutoZoomRegions,
@@ -1279,14 +1400,17 @@ export default function VideoEditor() {
         // If telemetry is still being read, let the on-load effect create the
         // suggestions when it finishes instead of marking this source complete
         // before there is any cursor data to analyze.
-        if (!cursorTelemetryLoading && cursorTelemetrySourcePath) {
+        const ready = !cursorTelemetryLoading && !motionLoading && Boolean(cursorTelemetrySourcePath) && duration > 0;
+        if (ready) {
           autoProcessedSourceRef.current = cursorTelemetrySourcePath;
+        } else {
+          autoProcessedSourceRef.current = null;
         }
         pushState((prev) => {
           const manualRegions = prev.zoomRegions.filter((region) => region.source !== "auto");
           return {
             autoZoomEnabled: true,
-            zoomRegions: cursorTelemetryLoading
+            zoomRegions: !ready
               ? manualRegions
               : [...manualRegions, ...buildAutoZoomRegions(manualRegions)],
           };
@@ -1298,7 +1422,7 @@ export default function VideoEditor() {
         }));
       }
     },
-    [pushState, buildAutoZoomRegions, cursorTelemetryLoading, cursorTelemetrySourcePath],
+    [pushState, buildAutoZoomRegions, cursorTelemetryLoading, motionLoading, cursorTelemetrySourcePath, duration],
   );
 
   // Flip every zoom between auto (cursor-follow) and manual at once.
@@ -1339,12 +1463,7 @@ export default function VideoEditor() {
       pushState((prev) => ({
         zoomRegions: prev.zoomRegions.map((region) =>
           region.id === id
-            ? {
-                ...region,
-                startMs: Math.round(span.start),
-                endMs: Math.round(span.end),
-                source: "manual",
-              }
+            ? retimeZoomRegion(region, span)
             : region,
         ),
       }));
@@ -1354,8 +1473,10 @@ export default function VideoEditor() {
 
   const handleTrimSpanChange = useCallback(
     (id: string, span: Span) => {
-      pushState((prev) => ({
-        trimRegions: prev.trimRegions.map((region) =>
+      const totalMs = Math.round(duration * 1000);
+      pushState((prev) => {
+        const existing = prev.trimRegions.find((r) => r.id === id);
+        const nextTrimRegions = prev.trimRegions.map((region) =>
           region.id === id
             ? {
                 ...region,
@@ -1363,10 +1484,36 @@ export default function VideoEditor() {
                 endMs: Math.round(span.end),
               }
             : region,
-        ),
-      }));
+        );
+        if (!rippleEdit || !existing) {
+          return { trimRegions: nextTrimRegions };
+        }
+        const oldDuration = existing.endMs - existing.startMs;
+        const newDuration = Math.round(span.end) - Math.round(span.start);
+        const deltaMs = newDuration - oldDuration;
+        if (deltaMs === 0) return { trimRegions: nextTrimRegions };
+        const shifted = applyRippleShift(
+          {
+            zoomRegions: prev.zoomRegions,
+            trimRegions: nextTrimRegions,
+            speedRegions: prev.speedRegions,
+            annotationRegions: prev.annotationRegions,
+            blurRegions: [],
+          },
+          existing.endMs,
+          deltaMs,
+          totalMs,
+          id,
+        );
+        return {
+          zoomRegions: shifted.zoomRegions,
+          trimRegions: shifted.trimRegions,
+          speedRegions: shifted.speedRegions,
+          annotationRegions: shifted.annotationRegions,
+        };
+      });
     },
-    [pushState],
+    [duration, pushState, rippleEdit],
   );
 
   // Focus drag: updateState for live preview, commitState on pointer-up.
@@ -1375,7 +1522,7 @@ export default function VideoEditor() {
       updateState((prev) => ({
         zoomRegions: prev.zoomRegions.map((region) =>
           region.id === id
-            ? { ...region, focus: clampFocusToDepth(focus, region.depth), source: "manual" }
+            ? { ...region, focus: clampFocusToDepth(focus, region.depth), focusMode: "manual", followCursor: false, source: "manual", motionPans: undefined }
             : region,
         ),
       }));
@@ -1428,7 +1575,7 @@ export default function VideoEditor() {
       if (!selectedZoomId) return;
       pushState((prev) => ({
         zoomRegions: prev.zoomRegions.map((region) =>
-          region.id === selectedZoomId ? { ...region, focusMode, source: "manual" } : region,
+          region.id === selectedZoomId ? { ...region, focusMode, followCursor: focusMode === "auto", source: "manual" } : region,
         ),
       }));
     },
@@ -1437,9 +1584,13 @@ export default function VideoEditor() {
 
   const handleZoomDelete = useCallback(
     (id: string) => {
-      pushState((prev) => ({
-        zoomRegions: prev.zoomRegions.filter((r) => r.id !== id),
-      }));
+      pushState((prev) => {
+        const anchor = prev.zoomRegions.find(region => region.id === id)?.generatedActionMs;
+        return {
+          zoomRegions: prev.zoomRegions.filter(region => region.id !== id),
+          deletedMotionAnchors: anchor === undefined ? prev.deletedMotionAnchors : [...prev.deletedMotionAnchors, anchor],
+        };
+      });
       if (selectedZoomId === id) {
         setSelectedZoomId(null);
       }
@@ -1466,14 +1617,38 @@ export default function VideoEditor() {
 
   const handleTrimDelete = useCallback(
     (id: string) => {
-      pushState((prev) => ({
-        trimRegions: prev.trimRegions.filter((r) => r.id !== id),
-      }));
+      const totalMs = Math.round(duration * 1000);
+      pushState((prev) => {
+        const removed = prev.trimRegions.find((r) => r.id === id);
+        const remainingTrims = prev.trimRegions.filter((r) => r.id !== id);
+        if (!rippleEdit || !removed) {
+          return { trimRegions: remainingTrims };
+        }
+        const deltaMs = -(removed.endMs - removed.startMs);
+        const shifted = applyRippleShift(
+          {
+            zoomRegions: prev.zoomRegions,
+            trimRegions: remainingTrims,
+            speedRegions: prev.speedRegions,
+            annotationRegions: prev.annotationRegions,
+            blurRegions: [],
+          },
+          removed.endMs,
+          deltaMs,
+          totalMs,
+        );
+        return {
+          zoomRegions: shifted.zoomRegions,
+          trimRegions: shifted.trimRegions,
+          speedRegions: shifted.speedRegions,
+          annotationRegions: shifted.annotationRegions,
+        };
+      });
       if (selectedTrimId === id) {
         setSelectedTrimId(null);
       }
     },
-    [selectedTrimId, pushState],
+    [duration, selectedTrimId, pushState, rippleEdit],
   );
 
   const handleSelectSpeed = useCallback((id: string | null) => {
@@ -2091,7 +2266,8 @@ export default function VideoEditor() {
       // Pick the save path before exporting, otherwise the save dialog can end up
       // hidden behind other windows after a long-running export.
       const isGifFormat = settings.format === "gif";
-      const targetFileName = `export-${Date.now()}.${isGifFormat ? "gif" : "mp4"}`;
+      const fileExt = isGifFormat ? "gif" : settings.format === "webm" ? "webm" : "mp4";
+      const targetFileName = `export-${Date.now()}.${fileExt}`;
       setIsPreparingExport(true);
       setExportError(null);
       setExportProgress(null);
@@ -2152,6 +2328,11 @@ export default function VideoEditor() {
             loop: settings.gifConfig.loop,
             sizePreset: settings.gifConfig.sizePreset,
             wallpaper,
+            backgroundOpacity,
+            backgroundFit,
+            frameBorderWidth,
+            frameBorderColor,
+            frameBorderOpacity,
             zoomRegions,
             trimRegions,
             speedRegions,
@@ -2172,12 +2353,18 @@ export default function VideoEditor() {
             cursorClipToBounds,
             cursorTheme,
             annotationRegions,
+            loupeRegions,
             webcamLayoutPreset,
             webcamMaskShape,
             webcamMirrored,
+            webcamColorGrading,
             webcamReactiveZoom,
+      webcamFaceTrack,
             webcamSizePreset,
             webcamPosition,
+            cameraLayoutRegions,
+            threeDRotationPreset,
+            threeDReflection,
             previewWidth,
             previewHeight,
             cursorTelemetry,
@@ -2247,8 +2434,14 @@ export default function VideoEditor() {
             height: exportHeight,
             frameRate,
             bitrate,
-            codec: "avc1.640033",
+            format: settings.format,
+            codec: settings.format === "webm" ? "vp09.00.10.08" : "avc1.640033",
             wallpaper,
+            backgroundOpacity,
+            backgroundFit,
+            frameBorderWidth,
+            frameBorderColor,
+            frameBorderOpacity,
             zoomRegions,
             trimRegions,
             speedRegions,
@@ -2268,12 +2461,18 @@ export default function VideoEditor() {
             cursorClipToBounds,
             cursorTheme,
             annotationRegions,
+            loupeRegions,
             webcamLayoutPreset,
             webcamMaskShape,
             webcamMirrored,
+            webcamColorGrading,
             webcamReactiveZoom,
+      webcamFaceTrack,
             webcamSizePreset,
             webcamPosition,
+            cameraLayoutRegions,
+            threeDRotationPreset,
+            threeDReflection,
             previewWidth,
             previewHeight,
             cursorTelemetry,
@@ -2374,17 +2573,24 @@ export default function VideoEditor() {
       cropRegion,
       cursorRecordingData,
       annotationRegions,
+      cameraLayoutRegions,
       isPlaying,
       aspectRatio,
       webcamLayoutPreset,
       webcamMaskShape,
       webcamMirrored,
       webcamReactiveZoom,
+      webcamFaceTrack,
+      webcamColorGrading,
       webcamSizePreset,
       webcamPosition,
+      threeDRotationPreset,
+      threeDReflection,
       exportQuality,
       handleExportSaved,
       soundtrack,
+      noiseReductionEnabled,
+      noiseReductionAmount,
       cursorTelemetry,
       cursorClickTimestamps,
       effectiveShowCursor,
@@ -2450,7 +2656,7 @@ export default function VideoEditor() {
 
     const settings: ExportSettings = {
       format: exportFormat,
-      quality: exportFormat === "mp4" ? exportQuality : undefined,
+      quality: exportFormat === "mp4" || exportFormat === "webm" ? exportQuality : undefined,
       gifConfig:
         exportFormat === "gif"
           ? {
@@ -2746,7 +2952,7 @@ export default function VideoEditor() {
           <div className="text-destructive">{error}</div>
           <button
             type="button"
-            onClick={handleLoadProject}
+            onClick={() => { setError(null); void handleLoadProject(); }}
             className="px-3 py-1.5 rounded-md bg-[#e4e4e7] text-[#0a0a0b] text-sm hover:bg-[#e4e4e7]/90"
           >
             {ts("project.load")}
@@ -2843,24 +3049,127 @@ export default function VideoEditor() {
         style={{ WebkitAppRegion: "drag" } as CSSProperties}
       >
         <div
-          className="flex items-center gap-2.5 pl-0.5"
+          className="flex items-center gap-1.5 pl-0.5"
           style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
         >
           <img
             src="/app-icon.png"
-            className="studio-brand-symbol object-contain"
+            className="studio-brand-symbol object-contain mr-1"
             alt=""
             aria-hidden="true"
           />
-          <span className="studio-wordmark">
+          <span className="studio-wordmark mr-2">
             foOm<span>studio</span>
           </span>
+          <button
+            type="button"
+            onClick={handleLoadProject}
+            title={ts("project.load")}
+            aria-label={ts("project.load")}
+            className="flex h-7 w-7 items-center justify-center rounded-[6px] text-[#a3a3a3] hover:text-[#f5f5f5] hover:bg-[#292929] transition-colors duration-150"
+          >
+            <FolderOpen size={15} />
+          </button>
+          <button
+            type="button"
+            onClick={handleSaveProject}
+            title={ts("project.save")}
+            aria-label={ts("project.save")}
+            className="flex h-7 w-7 items-center justify-center rounded-[6px] text-[#a3a3a3] hover:text-[#f5f5f5] hover:bg-[#292929] transition-colors duration-150"
+          >
+            <Save size={15} />
+          </button>
+          <button
+            type="button"
+            onClick={requestNewRecording}
+            title={t("newRecording.title")}
+            aria-label={t("newRecording.title")}
+            className="flex h-7 w-7 items-center justify-center rounded-[6px] text-[#a3a3a3] hover:text-[#f5f5f5] hover:bg-[#292929] transition-colors duration-150"
+          >
+            <Video size={15} />
+          </button>
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                data-testid="recent-projects-trigger"
+                className="flex h-7 items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium text-[#a3a3a3] hover:text-[#f5f5f5] hover:bg-[#292929] transition-colors duration-150"
+                title="Recent projects"
+              >
+                Recent
+              </button>
+            </PopoverTrigger>
+            <PopoverContent className="w-60 border border-[#303030] bg-[#171717] p-1.5 rounded-[10px] shadow-xl z-50" align="start">
+              <div className="px-2 py-1 text-[11px] font-medium text-[#737373]">Recent projects</div>
+              {recentProjects.length === 0 ? (
+                <div className="px-2 py-2 text-[11px] text-[#737373]">No recent projects yet.</div>
+              ) : (
+                recentProjects.slice(0, 6).map((item, idx) => (
+                  <button
+                    key={item.path || idx}
+                    type="button"
+                    onClick={() => {
+                      if (item.path) {
+                        window.electronAPI?.loadProjectFile?.().catch(() => {});
+                      }
+                      setRecentProjects((prev) => prev);
+                    }}
+                    className="flex w-full items-center justify-between rounded-[6px] px-2 py-1.5 text-left text-[12px] text-[#d4d4d4] hover:bg-[#262626] hover:text-[#f5f5f5]"
+                  >
+                    <span className="truncate">{item.title || item.path.split(/[/\\]/).pop() || "Project"}</span>
+                  </button>
+                ))
+              )}
+            </PopoverContent>
+          </Popover>
           <div className="studio-document-label">
-            <strong>
-              {videoSourcePath && /^(blob:|indexeddb:)/.test(videoSourcePath)
-                ? "Imported video"
-                : videoSourcePath?.split(/[/\\]/).pop() || "Untitled recording"}
-            </strong>
+            {isEditingTitle ? (
+              <input
+                type="text"
+                aria-label="Project title"
+                autoFocus
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={() => {
+                  const trimmed = titleDraft.trim();
+                  if (trimmed) setCustomProjectTitle(trimmed);
+                  setIsEditingTitle(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    const trimmed = titleDraft.trim();
+                    if (trimmed) setCustomProjectTitle(trimmed);
+                    setIsEditingTitle(false);
+                  } else if (e.key === "Escape") {
+                    setIsEditingTitle(false);
+                  }
+                }}
+                className="h-5 w-40 rounded bg-[#222222] px-1.5 text-[12px] font-semibold text-[#f5f5f5] outline-none ring-1 ring-white/25"
+              />
+            ) : (
+              <button
+                type="button"
+                data-testid="inline-project-title"
+                title="Click to rename project"
+                onClick={() => {
+                  const currentLabel =
+                    customProjectTitle ||
+                    (videoSourcePath && /^(blob:|indexeddb:)/.test(videoSourcePath)
+                      ? "Imported video"
+                      : videoSourcePath?.split(/[/\\]/).pop() || "Untitled recording");
+                  setTitleDraft(currentLabel);
+                  setIsEditingTitle(true);
+                }}
+                className="text-left hover:underline"
+              >
+                <strong>
+                  {customProjectTitle ||
+                    (videoSourcePath && /^(blob:|indexeddb:)/.test(videoSourcePath)
+                      ? "Imported video"
+                      : videoSourcePath?.split(/[/\\]/).pop() || "Untitled recording")}
+                </strong>
+              </button>
+            )}
             <span>
               {hasUnsavedChanges
                 ? "Unsaved changes"
@@ -2876,28 +3185,80 @@ export default function VideoEditor() {
         >
           <button
             type="button"
-            onClick={requestNewRecording}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-white/50 hover:text-white/90 hover:bg-white/[0.08] transition-all duration-150 text-[11px] font-medium"
+            data-testid="toggle-inspector-button"
+            aria-pressed={!inspectorCollapsed}
+            onClick={() => setInspectorCollapsed((prev) => !prev)}
+            title={inspectorCollapsed ? "Show inspector" : "Hide inspector"}
+            className="flex h-7 items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium text-[#a3a3a3] hover:text-[#f5f5f5] hover:bg-[#292929] transition-colors duration-150"
           >
-            <Video size={14} />
-            {t("newRecording.title")}
+            {inspectorCollapsed ? "Show Inspector" : "Hide Inspector"}
           </button>
           <button
             type="button"
-            onClick={handleLoadProject}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-white/50 hover:text-white/90 hover:bg-white/[0.08] transition-all duration-150 text-[11px] font-medium"
+            onClick={undo}
+            title="Undo"
+            aria-label="Undo"
+            className="flex h-7 w-7 items-center justify-center rounded-[6px] text-[#a3a3a3] hover:text-[#f5f5f5] hover:bg-[#292929] transition-colors duration-150"
           >
-            <FolderOpen size={14} />
-            {ts("project.load")}
+            <Undo2 size={14} />
           </button>
           <button
             type="button"
-            onClick={handleSaveProject}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-white/50 hover:text-white/90 hover:bg-white/[0.08] transition-all duration-150 text-[11px] font-medium"
+            onClick={redo}
+            title="Redo"
+            aria-label="Redo"
+            className="flex h-7 w-7 items-center justify-center rounded-[6px] text-[#a3a3a3] hover:text-[#f5f5f5] hover:bg-[#292929] transition-colors duration-150"
           >
-            <Save size={14} />
-            {ts("project.save")}
+            <Redo2 size={14} />
           </button>
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className="flex items-center gap-1.5 px-2.5 h-7 rounded-[6px] text-[#a3a3a3] hover:text-[#f5f5f5] hover:bg-[#292929] transition-colors duration-150 text-[12px] font-medium"
+                aria-label="Presets"
+              >
+                <Sparkles size={13} />
+                Presets
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              className="w-56 border border-[#303030] bg-[#171717] p-1.5 rounded-[10px] shadow-xl z-50"
+              align="end"
+            >
+              <div className="px-2 py-1 text-[11px] font-medium text-[#737373]">
+                Composition presets
+              </div>
+              {[
+                {
+                  label: "Clean Presentation",
+                  patch: { aspectRatio: "16:9" as const, padding: 36, borderRadius: 12, shadowIntensity: 0.55 },
+                },
+                {
+                  label: "Minimal Dark",
+                  patch: { aspectRatio: "16:9" as const, padding: 24, borderRadius: 8, shadowIntensity: 0.4, wallpaper: "#111111" },
+                },
+                {
+                  label: "Product Demo",
+                  patch: { aspectRatio: "16:9" as const, padding: 48, borderRadius: 16, shadowIntensity: 0.65 },
+                },
+                {
+                  label: "Vertical Social (9:16)",
+                  patch: { aspectRatio: "9:16" as const, padding: 20, borderRadius: 14, shadowIntensity: 0.5 },
+                },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => pushState(preset.patch)}
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[6px] text-[12px] text-[#f5f5f5] hover:bg-[#292929] transition-colors text-left"
+                >
+                  <span>{preset.label}</span>
+                </button>
+              ))}
+            </PopoverContent>
+          </Popover>
+          <div className="mx-1 h-4 w-px bg-[#262626]" />
           <Popover>
             <PopoverTrigger asChild>
               <button
@@ -2927,7 +3288,21 @@ export default function VideoEditor() {
                     )}
                   >
                     <Film className="w-3.5 h-3.5" />
-                    Mp4
+                    MP4
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExportFormat("webm")}
+                    data-active={exportFormat === "webm"}
+                    className={cn(
+                      "flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg border transition-all text-xs font-medium cursor-pointer",
+                      exportFormat === "webm"
+                        ? "bg-white/[0.08] border-white/30 text-white"
+                        : "bg-white/5 border-transparent text-slate-400 hover:bg-white/10 hover:text-slate-200",
+                    )}
+                  >
+                    <Film className="w-3.5 h-3.5" />
+                    WebM
                   </button>
                   <button
                     type="button"
@@ -2941,12 +3316,12 @@ export default function VideoEditor() {
                     )}
                   >
                     <ImageIcon className="w-3.5 h-3.5" />
-                    Gif
+                    GIF
                   </button>
                 </div>
 
-                {/* MP4 options */}
-                {exportFormat === "mp4" && (
+                {/* Video options */}
+                {(exportFormat === "mp4" || exportFormat === "webm") && (
                   <div className="space-y-2">
                     <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
                       Resolution
@@ -3104,15 +3479,310 @@ export default function VideoEditor() {
       {videoPath && (
         <div className="editor-workspace flex-1 min-h-0 relative">
           <PanelGroup orientation="vertical" className="h-full w-full min-h-0">
-            <Panel defaultSize="74%" minSize="50%" maxSize="84%">
+            <Panel defaultSize="70%" minSize="50%" maxSize="82%">
               <PanelGroup orientation="horizontal" className="h-full w-full">
-                <Panel defaultSize="35%" minSize="30%" maxSize="44%" className="h-full">
-                  <div className="editor-settings-rail h-full">
-                    <SettingsPanel
-                      onPanelModeChange={setInspectorMode}
-                      layoutControlsInPreview
-                      selected={wallpaper}
-                      onWallpaperChange={(w) => pushState({ wallpaper: w })}
+                <Panel defaultSize="76%" minSize="62%" className="h-full min-w-0">
+                  <div className="editor-main-deck h-full min-h-0 relative flex flex-col">
+                    {!isFullscreen && (
+                      <div className="studio-preview-heading">
+                        <span>Canvas preview</span>
+                        <span>{aspectRatio === "native" ? "Original ratio" : aspectRatio}</span>
+                      </div>
+                    )}
+                    {!isFullscreen && motion && (
+                      <div className="absolute top-1 right-4 z-10 flex items-center gap-2 rounded-md bg-[#15161b] px-2 py-1 text-xs text-white">
+                        <label>
+                          <span className="sr-only">Autozoom preset</span>
+                          <select
+                            className="bg-[#15161b]"
+                            value={motionPreset}
+                            onChange={event => {
+                              const preset = event.target.value as keyof typeof MOTION_PRESETS;
+                              pushState(prev => {
+                                if (!autoZoomEnabled || duration <= 0) return { motionPreset: preset };
+                                const manual = prev.zoomRegions.filter(region => region.source !== "auto");
+                                return { motionPreset: preset, zoomRegions: [...manual, ...buildAutoZoomRegions(manual, preset)] };
+                              });
+                            }}
+                          >
+                            <option value="calm">Calm</option>
+                            <option value="balanced">Balanced</option>
+                            <option value="energetic">Energetic</option>
+                          </select>
+                        </label>
+                        <button type="button" aria-pressed={showMotionDebug} onClick={() => setShowMotionDebug(value => !value)}>Debug</button>
+                      </div>
+                    )}
+                    <div className="editor-preview-zone min-w-0 min-h-0 flex-1">
+                      <div
+                        ref={playerContainerRef}
+                        className={
+                          isFullscreen
+                            ? "fixed inset-0 z-[99999] w-full h-full flex flex-col items-center justify-center bg-[#09090b]"
+                            : "editor-preview-panel w-full h-full flex flex-col items-center justify-center overflow-hidden relative"
+                        }
+                      >
+                        {/* Video preview */}
+                        <div className="w-full min-h-0 flex justify-center items-center flex-auto px-2.5 pt-2 pb-1">
+                          <div
+                            className="relative flex justify-center items-center w-auto h-full max-w-full max-h-full box-border"
+                            style={{
+                              aspectRatio:
+                                aspectRatio === "native"
+                                  ? getNativeAspectRatioValue(
+                                      videoPlaybackRef.current?.video?.videoWidth ||
+                                        DEFAULT_SOURCE_DIMENSIONS.width,
+                                      videoPlaybackRef.current?.video?.videoHeight ||
+                                        DEFAULT_SOURCE_DIMENSIONS.height,
+                                      cropRegion,
+                                    )
+                                  : getAspectRatioValue(aspectRatio),
+                            }}
+                          >
+                            <VideoPlayback
+                              key={`${videoPath || "no-video"}:${webcamVideoPath || "no-webcam"}`}
+                              aspectRatio={aspectRatio}
+                              ref={videoPlaybackRef}
+                              videoPath={videoPath || ""}
+                              webcamVideoPath={webcamVideoPath || undefined}
+                              webcamLayoutPreset={webcamLayoutPreset}
+                              webcamMaskShape={webcamMaskShape}
+                              webcamMirrored={webcamMirrored}
+                              webcamColorGrading={webcamColorGrading}
+                              webcamFaceTrack={webcamFaceTrack}
+                              webcamReactiveZoom={webcamReactiveZoom}
+                              webcamSizePreset={webcamSizePreset}
+                              webcamPosition={webcamPosition}
+                              cameraLayoutRegions={cameraLayoutRegions}
+                              threeDRotationPreset={threeDRotationPreset}
+                              threeDReflection={threeDReflection}
+                              onWebcamPositionChange={(pos) => updateState({ webcamPosition: pos })}
+                              onWebcamPositionDragEnd={commitState}
+                              onDurationChange={setDuration}
+                              onTimeUpdate={setCurrentTime}
+                              currentTime={currentTime}
+                              onPlayStateChange={setIsPlaying}
+                              onError={setError}
+                              wallpaper={wallpaper}
+                              backgroundOpacity={backgroundOpacity}
+                              backgroundFit={backgroundFit}
+                              frameBorderWidth={frameBorderWidth}
+                              frameBorderColor={frameBorderColor}
+                              frameBorderOpacity={frameBorderOpacity}
+                              zoomRegions={zoomRegions}
+                              selectedZoomId={selectedZoomId}
+                              onSelectZoom={handleSelectZoom}
+                              onZoomFocusChange={handleZoomFocusChange}
+                              onZoomFocusDragEnd={commitState}
+                              isPlaying={isPlaying}
+                              showShadow={shadowIntensity > 0}
+                              shadowIntensity={shadowIntensity}
+                              showBlur={showBlur}
+                              motionBlurAmount={motionBlurAmount}
+                              borderRadius={borderRadius}
+                              padding={padding}
+                              paddingEdges={paddingEdges}
+                              cropRegion={cropRegion}
+                              cursorRecordingData={cursorRecordingData}
+                              trimRegions={trimRegions}
+                              speedRegions={speedRegions}
+                              annotationRegions={annotationOnlyRegions}
+                              loupeRegions={loupeRegions}
+                              selectedAnnotationId={selectedAnnotationId}
+                              onSelectAnnotation={handleSelectAnnotation}
+                              onAnnotationPositionChange={handleAnnotationPositionChange}
+                              onAnnotationSizeChange={handleAnnotationSizeChange}
+                              blurRegions={blurRegions}
+                              selectedBlurId={selectedBlurId}
+                              onSelectBlur={handleSelectBlur}
+                              onBlurPositionChange={handleAnnotationPositionChange}
+                              onBlurSizeChange={handleAnnotationSizeChange}
+                              onBlurDataChange={handleBlurDataPreviewChange}
+                              onBlurDataCommit={commitState}
+                              cursorTelemetry={cursorTelemetry}
+                              cursorClickTimestamps={cursorClickTimestamps}
+                              showCursor={effectiveShowCursor}
+                              cursorSize={cursorSize}
+                              cursorSmoothing={cursorSmoothing}
+                              cursorMotionBlur={cursorMotionBlur}
+                              cursorClickBounce={cursorClickBounce}
+                              cursorClipToBounds={cursorClipToBounds}
+                              cursorTheme={cursorTheme}
+                              isPreviewingZoom={isPreviewingZoom}
+                            />
+                          </div>
+                        </div>
+                        {showMotionDebug && !isFullscreen && (
+                          <div className="pointer-events-none absolute bottom-14 left-4 z-10 rounded bg-black/85 p-2 text-xs text-white">
+                            <div>Zoom: {debugRegion?.motionReason ?? "idle"} · Event: {debugEvent?.type ?? "none"}</div>
+                            {debugRegion && <div>Target: {debugRegion.focus.cx.toFixed(2)}, {debugRegion.focus.cy.toFixed(2)}</div>}
+                            {debugPose && <div>Camera: {debugPose.cx.toFixed(2)}, {debugPose.cy.toFixed(2)} · {debugPose.scale.toFixed(2)}×</div>}
+                            <div className="relative mt-1 h-14 w-24 border border-white/40" aria-hidden="true">
+                              {debugPose && <div className="absolute border border-violet-400" style={{
+                                left: `${(debugPose.cx - 0.5 / debugPose.scale) * 100}%`,
+                                top: `${(debugPose.cy - 0.5 / debugPose.scale) * 100}%`,
+                                width: `${100 / debugPose.scale}%`,
+                                height: `${100 / debugPose.scale}%`,
+                              }} />}
+                              {debugRegion && <div className="absolute size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-amber-300" style={{
+                                left: `${debugRegion.focus.cx * 100}%`,
+                                top: `${debugRegion.focus.cy * 100}%`,
+                              }} />}
+                            </div>
+                          </div>
+                        )}
+                        {/* Playback controls */}
+                        <div className="studio-playback-bar w-full flex-shrink-0 px-3 py-1.5">
+                          <PlaybackControls
+                            isPlaying={isPlaying}
+                            currentTime={currentTime}
+                            duration={duration}
+                            isFullscreen={isFullscreen}
+                            onToggleFullscreen={toggleFullscreen}
+                            onTogglePlayPause={togglePlayPause}
+                            onSeek={handleSeek}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                  </div>
+                </Panel>
+                {!inspectorCollapsed && (
+                  <>
+                    <PanelResizeHandle className="editor-resize-handle w-1 cursor-col-resize" />
+                    <Panel defaultSize="24%" minSize="20%" maxSize="34%" className="h-full">
+                      <div className="editor-settings-rail h-full">
+                        <SettingsPanel
+                          layoutControlsInPreview
+                          layoutControls={webcamVideoPath ? (<LayoutControls preset={webcamLayoutPreset} size={webcamSizePreset} shape={webcamMaskShape}
+                        faceTracking={Boolean(webcamFaceTrack?.length)}
+                        analyzingFaces={analyzingCameraFaces}
+                        onCancelFaceTracking={() => cameraFaceAnalysis.current?.abort()}
+                        onFaceTracking={async enabled => {
+                          if (analyzingCameraFaces) return;
+                          if (!enabled) { pushState({ webcamFaceTrack: [] }); return; }
+                          const controller = new AbortController();
+                          cameraFaceAnalysis.current?.abort();
+                          cameraFaceAnalysis.current = controller;
+                          setAnalyzingCameraFaces(true);
+                          try {
+                            const api = window.electronAPI || window.foomNative;
+                            const source = api?.resolveVideoPath ? await api.resolveVideoPath(webcamVideoPath) : webcamVideoPath;
+                            const samples = await analyzeCameraFaces(source, controller.signal, duration);
+                            if (!controller.signal.aborted) pushState({ webcamFaceTrack: samples });
+                          } catch (error) {
+                            if (!controller.signal.aborted) toast.error(error instanceof Error ? error.message : "Could not analyze the camera.");
+                          } finally {
+                            if (cameraFaceAnalysis.current === controller) setAnalyzingCameraFaces(false);
+                          }
+                        }}
+                        hideDuringSilence={cameraLayoutRegions.some(region => region.id.startsWith("camera-quiet-") && region.source !== "manual")}
+                        analyzingSilence={isRemovingSilence}
+                        onHideDuringSilence={async enabled => {
+                          if (isRemovingSilence) return;
+                          if (!enabled) {
+                            pushState(prev => ({ cameraLayoutRegions: prev.cameraLayoutRegions.filter(region => !region.id.startsWith("camera-quiet-") || region.source === "manual") }));
+                            return;
+                          }
+                          setIsRemovingSilence(true);
+                          const takePath = videoPath;
+                          try {
+                            const { samples, durationSec } = await extractMono16kFromVideoUrl(takePath);
+                            if (samples.length < 800 || durationSec <= 0) throw new Error("No recorded audio is available for silence detection.");
+                            const quiet = detectSilenceSegments(samples, 16000, { minSilenceDurationSec: 1.5, paddingSec: 0.25, totalDurationSec: durationSec });
+                            if (cameraAnalysisTake.current !== takePath) return;
+                            pushState(prev => {
+                              const manual = prev.cameraLayoutRegions.filter(region => !region.id.startsWith("camera-quiet-") || region.source === "manual");
+                              const generated = quiet.filter(segment => !manual.some(region => region.startMs < segment.trimEndMs && region.endMs > segment.trimStartMs))
+                                .map((segment, index) => ({ id: `camera-quiet-${index}-${Date.now()}`, startMs: segment.trimStartMs,
+                                  endMs: Math.min(Math.round(durationSec * 1000), segment.trimEndMs), layoutPreset: "no-webcam" as const, source: "silence" as const }));
+                              return { cameraLayoutRegions: [...manual, ...generated] };
+                            });
+                            if (!quiet.length) toast.info("No long silent moments found.");
+                          } catch (error) {
+                            toast.error(error instanceof Error ? error.message : "Could not analyze camera silence.");
+                          } finally { setIsRemovingSilence(false); }
+                        }}
+                        onPreset={value => pushState({ webcamLayoutPreset: value,
+                          ...(value === "picture-in-picture" ? { webcamMaskShape: "circle" as const } : {}) })}
+                        mirrored={webcamMirrored} reactive={webcamReactiveZoom} position={webcamPosition ?? null}
+                        padding={padding} radius={borderRadius} background={wallpaper}
+                        cameraLayoutRegions={cameraLayoutRegions}
+                        currentTimeMs={Math.round(currentTime * 1000)}
+                        durationMs={Math.round(duration * 1000)}
+                        onAddLayoutSegment={(segmentPreset) => {
+                          const totalMs = Math.round(duration * 1000);
+                          if (totalMs < 100) return;
+                          const startMs = Math.max(0, Math.min(totalMs - 100, Math.round(currentTime * 1000)));
+                          const endMs = Math.min(totalMs, startMs + 3000);
+                          pushState({
+                            cameraLayoutRegions: [
+                              ...cameraLayoutRegions,
+                              {
+                                id: `cam-layout-${Date.now()}`,
+                                startMs,
+                                endMs,
+                                layoutPreset: segmentPreset,
+                                webcamMaskShape: segmentPreset === "picture-in-picture" ? "circle" : undefined,
+                                webcamSizePreset: segmentPreset === "split-screen" ? 30 : webcamSizePreset,
+                              },
+                            ],
+                          });
+                        }}
+                        onRemoveLayoutSegment={(id) =>
+                          pushState({
+                            cameraLayoutRegions: cameraLayoutRegions.filter((r) => r.id !== id),
+                          })
+                        }
+                        onUpdateLayoutSegment={(id, patch) => pushState(prev => ({ cameraLayoutRegions: prev.cameraLayoutRegions.map(region => {
+                          if (region.id !== id) return region;
+                          const total = Math.max(100, Math.round(duration * 1000));
+                          const startMs = Number.isFinite(patch.startMs) ? Math.max(0, Math.min(region.endMs - 100, patch.startMs!)) : region.startMs;
+                          const endMs = Number.isFinite(patch.endMs) ? Math.max(startMs + 100, Math.min(total, patch.endMs!)) : region.endMs;
+                          return { ...region, startMs, endMs, source: "manual" as const };
+                        }) }))}
+                        onSeekMs={(timeMs) => handleSeek(timeMs / 1000)}
+                        onSize={value => updateState({ webcamSizePreset: value })}
+                        onShape={value => pushState({ webcamMaskShape: value })}
+                        onMirror={value => pushState({ webcamMirrored: value })}
+                        colorGrading={webcamColorGrading}
+                        onColorGrading={value => updateState({ webcamColorGrading: value })}
+                        onReactive={value => pushState({ webcamReactiveZoom: value })}
+                        onPosition={value => pushState({ webcamPosition: value })}
+                        onPadding={value => updateState({ padding: value, paddingEdges: undefined })}
+                        onRadius={value => updateState({ borderRadius: value })}
+                        onBackground={value => pushState({ wallpaper: value })} onCommit={commitState}
+                        onReset={target => target === "camera"
+                          ? pushState({ webcamColorGrading: { brightness: 1, contrast: 1, saturation: 1 }, webcamSizePreset: webcamLayoutPreset === "split-screen" ? 30 : 25,
+                              webcamPosition: null, webcamMirrored: false, webcamReactiveZoom: true, webcamMaskShape: "rectangle" })
+                          : pushState({ padding: 50, paddingEdges: undefined, borderRadius: 12, wallpaper: "#303238" })}
+                      />) : null}
+                          selected={wallpaper}
+                          onWallpaperChange={(w) => pushState({ wallpaper: w })}
+                          backgroundOpacity={backgroundOpacity}
+                          onBackgroundOpacityChange={setBackgroundOpacity}
+                          backgroundFit={backgroundFit}
+                          onBackgroundFitChange={setBackgroundFit}
+                          frameBorderWidth={frameBorderWidth}
+                          onFrameBorderWidthChange={setFrameBorderWidth}
+                          frameBorderColor={frameBorderColor}
+                          onFrameBorderColorChange={setFrameBorderColor}
+                          frameBorderOpacity={frameBorderOpacity}
+                          onFrameBorderOpacityChange={setFrameBorderOpacity}
+                      selectedZoomEasingCurve={
+                        selectedZoomId
+                          ? (zoomRegions.find((z) => z.id === selectedZoomId)?.easingCurve ?? "smooth")
+                          : "smooth"
+                      }
+                      onZoomEasingCurveChange={(curve) => {
+                        if (!selectedZoomId) return;
+                        pushState((prev) => ({
+                          zoomRegions: prev.zoomRegions.map((z) =>
+                            z.id === selectedZoomId ? { ...z, easingCurve: curve } : z,
+                          ),
+                        }));
+                      }}
                       selectedZoomDepth={
                         selectedZoomId
                           ? zoomRegions.find((z) => z.id === selectedZoomId)?.depth
@@ -3198,6 +3868,13 @@ export default function VideoEditor() {
                       onWebcamReactiveZoomChange={(reactive) =>
                         pushState({ webcamReactiveZoom: reactive })
                       }
+                      threeDRotationPreset={threeDRotationPreset}
+                      onThreeDRotationPresetChange={(preset) =>
+                        pushState({ threeDRotationPreset: preset })
+                      }
+                      threeDReflection={threeDReflection}
+                      onThreeDReflectionChange={(v) => updateState({ threeDReflection: v })}
+                      onThreeDReflectionCommit={commitState}
                       webcamSizePreset={webcamSizePreset}
                       onWebcamSizePresetChange={(v) => updateState({ webcamSizePreset: v })}
                       onWebcamSizePresetCommit={commitState}
@@ -3293,6 +3970,34 @@ export default function VideoEditor() {
                       noiseReductionAmount={noiseReductionAmount}
                       onNoiseReductionAmountChange={setNoiseReductionAmount}
                       onAddZoom={handleAddZoom}
+                      loupeRegions={loupeRegions}
+                      selectedLoupeId={selectedLoupeId}
+                      onSelectLoupe={setSelectedLoupeId}
+                      onAddLoupe={() => {
+                        const totalMs = Math.max(1000, Math.round(duration * 1000));
+                        const startMs = Math.min(Math.max(0, Math.round(currentTime * 1000)), Math.max(0, totalMs - 1000));
+                        const endMs = Math.min(totalMs, startMs + 3000);
+                        const id = `loupe-${Date.now()}`;
+                        const next: LoupeRegion = {
+                          id,
+                          startMs,
+                          endMs,
+                          cx: 0.5,
+                          cy: 0.5,
+                          sizePercent: 22,
+                          magnification: 2,
+                          shape: "circle",
+                        };
+                        setLoupeRegions((prev) => [...prev, next]);
+                        setSelectedLoupeId(id);
+                      }}
+                      onUpdateLoupe={(id, patch) => {
+                        setLoupeRegions((prev) => prev.map((l) => (l.id === id ? { ...l, ...patch } : l)));
+                      }}
+                      onDeleteLoupe={(id) => {
+                        setLoupeRegions((prev) => prev.filter((l) => l.id !== id));
+                        if (selectedLoupeId === id) setSelectedLoupeId(null);
+                      }}
                       soundtrack={soundtrack}
                       onSoundtrackChange={setSoundtrack}
                       onGenerateCaptions={() => setShowAutoCaptionsDialog(true)}
@@ -3300,6 +4005,20 @@ export default function VideoEditor() {
                       onRemoveSilence={handleRemoveSilence}
                       isRemovingSilence={isRemovingSilence}
                       onAddCaption={handleAddCaption}
+                      durationMs={Math.round(duration * 1000)}
+                      onCutTranscriptSelection={(cuts) => {
+                        if (cuts.length === 0) return;
+                        const totalMs = Math.round(duration * 1000);
+                        const added = cuts.map((cut) => ({
+                          id: `trim-${nextTrimIdRef.current++}`,
+                          startMs: cut.startMs,
+                          endMs: cut.endMs,
+                        }));
+                        pushState((prev) => ({
+                          trimRegions: normalizeTrimRegions([...prev.trimRegions, ...added], totalMs),
+                        }));
+                        toast.success(`Added ${added.length} non-destructive trim cut${added.length === 1 ? "" : "s"} from transcript.`);
+                      }}
                       onExportCaptions={async () => {
                         try {
                         const captions = annotationRegions.filter(region => region.type === "text")
@@ -3335,139 +4054,8 @@ export default function VideoEditor() {
                     />
                   </div>
                 </Panel>
-                <PanelResizeHandle className="editor-resize-handle w-1 cursor-col-resize" />
-                <Panel defaultSize="65%" minSize="56%" className="h-full min-w-0">
-                  <div className="editor-main-deck h-full min-h-0 relative flex flex-col">
-                    {!isFullscreen && (
-                      <div className="studio-preview-heading">
-                        <span>Canvas preview</span>
-                        <span>{aspectRatio === "native" ? "Original ratio" : aspectRatio}</span>
-                      </div>
-                    )}
-                    <div className="editor-preview-zone min-w-0 min-h-0 flex-1">
-                      <div
-                        ref={playerContainerRef}
-                        className={
-                          isFullscreen
-                            ? "fixed inset-0 z-[99999] w-full h-full flex flex-col items-center justify-center bg-[#09090b]"
-                            : "editor-preview-panel w-full h-full flex flex-col items-center justify-center overflow-hidden relative"
-                        }
-                      >
-                        {/* Video preview */}
-                        <div className="w-full min-h-0 flex justify-center items-center flex-auto px-4 pt-4">
-                          <div
-                            className="relative flex justify-center items-center w-auto h-full max-w-full box-border"
-                            style={{
-                              aspectRatio:
-                                aspectRatio === "native"
-                                  ? getNativeAspectRatioValue(
-                                      videoPlaybackRef.current?.video?.videoWidth ||
-                                        DEFAULT_SOURCE_DIMENSIONS.width,
-                                      videoPlaybackRef.current?.video?.videoHeight ||
-                                        DEFAULT_SOURCE_DIMENSIONS.height,
-                                      cropRegion,
-                                    )
-                                  : getAspectRatioValue(aspectRatio),
-                            }}
-                          >
-                            <VideoPlayback
-                              key={`${videoPath || "no-video"}:${webcamVideoPath || "no-webcam"}`}
-                              aspectRatio={aspectRatio}
-                              ref={videoPlaybackRef}
-                              videoPath={videoPath || ""}
-                              webcamVideoPath={webcamVideoPath || undefined}
-                              webcamLayoutPreset={webcamLayoutPreset}
-                              webcamMaskShape={webcamMaskShape}
-                              webcamMirrored={webcamMirrored}
-                              webcamReactiveZoom={webcamReactiveZoom}
-                              webcamSizePreset={webcamSizePreset}
-                              webcamPosition={webcamPosition}
-                              onWebcamPositionChange={(pos) => updateState({ webcamPosition: pos })}
-                              onWebcamPositionDragEnd={commitState}
-                              onDurationChange={setDuration}
-                              onTimeUpdate={setCurrentTime}
-                              currentTime={currentTime}
-                              onPlayStateChange={setIsPlaying}
-                              onError={setError}
-                              wallpaper={wallpaper}
-                              zoomRegions={zoomRegions}
-                              selectedZoomId={selectedZoomId}
-                              onSelectZoom={handleSelectZoom}
-                              onZoomFocusChange={handleZoomFocusChange}
-                              onZoomFocusDragEnd={commitState}
-                              isPlaying={isPlaying}
-                              showShadow={shadowIntensity > 0}
-                              shadowIntensity={shadowIntensity}
-                              showBlur={showBlur}
-                              motionBlurAmount={motionBlurAmount}
-                              borderRadius={borderRadius}
-                              padding={padding}
-                              paddingEdges={paddingEdges}
-                              cropRegion={cropRegion}
-                              cursorRecordingData={cursorRecordingData}
-                              trimRegions={trimRegions}
-                              speedRegions={speedRegions}
-                              annotationRegions={annotationOnlyRegions}
-                              selectedAnnotationId={selectedAnnotationId}
-                              onSelectAnnotation={handleSelectAnnotation}
-                              onAnnotationPositionChange={handleAnnotationPositionChange}
-                              onAnnotationSizeChange={handleAnnotationSizeChange}
-                              blurRegions={blurRegions}
-                              selectedBlurId={selectedBlurId}
-                              onSelectBlur={handleSelectBlur}
-                              onBlurPositionChange={handleAnnotationPositionChange}
-                              onBlurSizeChange={handleAnnotationSizeChange}
-                              onBlurDataChange={handleBlurDataPreviewChange}
-                              onBlurDataCommit={commitState}
-                              cursorTelemetry={cursorTelemetry}
-                              cursorClickTimestamps={cursorClickTimestamps}
-                              showCursor={effectiveShowCursor}
-                              cursorSize={cursorSize}
-                              cursorSmoothing={cursorSmoothing}
-                              cursorMotionBlur={cursorMotionBlur}
-                              cursorClickBounce={cursorClickBounce}
-                              cursorClipToBounds={cursorClipToBounds}
-                              cursorTheme={cursorTheme}
-                              isPreviewingZoom={isPreviewingZoom}
-                            />
-                          </div>
-                        </div>
-                        {/* Playback controls */}
-                        <div className="w-full flex justify-center items-center h-14 flex-shrink-0 px-4 py-2">
-                          <div className="w-full max-w-[760px]">
-                            <PlaybackControls
-                              isPlaying={isPlaying}
-                              currentTime={currentTime}
-                              duration={duration}
-                              isFullscreen={isFullscreen}
-                              onToggleFullscreen={toggleFullscreen}
-                              onTogglePlayPause={togglePlayPause}
-                              onSeek={handleSeek}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                    {inspectorMode === "layout" && webcamVideoPath && !isFullscreen && (
-                      <LayoutControls preset={webcamLayoutPreset} size={webcamSizePreset} shape={webcamMaskShape}
-                        mirrored={webcamMirrored} reactive={webcamReactiveZoom} position={webcamPosition ?? null}
-                        padding={padding} radius={borderRadius} background={wallpaper}
-                        onSize={value => updateState({ webcamSizePreset: value })}
-                        onShape={value => pushState({ webcamMaskShape: value })}
-                        onMirror={value => pushState({ webcamMirrored: value })}
-                        onReactive={value => pushState({ webcamReactiveZoom: value })}
-                        onPosition={value => pushState({ webcamPosition: value })}
-                        onPadding={value => updateState({ padding: value, paddingEdges: undefined })}
-                        onRadius={value => updateState({ borderRadius: value })}
-                        onBackground={value => pushState({ wallpaper: value })} onCommit={commitState}
-                        onReset={target => target === "camera"
-                          ? pushState({ webcamSizePreset: webcamLayoutPreset === "split-screen" ? 30 : 25,
-                              webcamPosition: null, webcamMirrored: false, webcamReactiveZoom: true, webcamMaskShape: "rectangle" })
-                          : pushState({ padding: 50, paddingEdges: undefined, borderRadius: 12, wallpaper: "#303238" })}
-                      />
-                    )}
-                  </div>
-                </Panel>
+                  </>
+                )}
               </PanelGroup>
             </Panel>
             <PanelResizeHandle className="editor-resize-handle h-1 cursor-row-resize" />
@@ -3513,6 +4101,18 @@ export default function VideoEditor() {
                   onBlurDelete={handleAnnotationDelete}
                   selectedBlurId={selectedBlurId}
                   onSelectBlur={handleSelectBlur}
+                  loupeRegions={loupeRegions}
+                  selectedLoupeId={selectedLoupeId}
+                  onSelectLoupe={setSelectedLoupeId}
+                  onLoupeSpanChange={(id, span) => {
+                    setLoupeRegions((prev) =>
+                      prev.map((l) =>
+                        l.id === id
+                          ? { ...l, startMs: Math.round(span.start), endMs: Math.round(span.end) }
+                          : l,
+                      ),
+                    );
+                  }}
                   aspectRatio={aspectRatio}
                   onAspectRatioChange={(ar) =>
                     pushState({
@@ -3527,6 +4127,9 @@ export default function VideoEditor() {
                   videoUrl={resolvedVideoPath || undefined}
                   hasVideoSource={Boolean(videoPath)}
                   showTrimWaveform={showTrimWaveform}
+                  onToggleTrimWaveform={(v) => pushState({ showTrimWaveform: v })}
+                  rippleEdit={rippleEdit}
+                  onRippleEditChange={setRippleEdit}
                   captionsLabel={t("autoCaptions.button")}
                   isGeneratingCaptions={isAutoCaptioning}
                   onGenerateCaptions={() => {

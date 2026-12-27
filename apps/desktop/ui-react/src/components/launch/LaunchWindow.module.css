@@ -7,31 +7,17 @@
   -webkit-app-region: no-drag;
 }
 
-/* Keep the stop state distinct from the neutral idle record control. */
-:global(.studio-recorder) button.recordControl[data-recording="true"] {
-  background: #a82b35;
-  color: #ffffff;
-  border-color: #e65a63;
-  box-shadow: 0 0 0 3px #e65a631a;
-  flex-shrink: 0;
-}
-
-:global(.studio-recorder) button.recordControl[data-recording="true"]:hover {
-  background: #bd3540;
-}
-
-:global(.studio-recorder) button.recordControl[data-recording="true"] svg {
-  color: #ffffff;
-}
-
 :global(.studio-recorder) [data-tray-layout="left"],
 :global(.studio-recorder) [data-tray-layout="right"] {
   flex-direction: column;
   max-height: calc(100vh - 48px);
-  overflow-y: auto;
 }
-:global(.studio-recorder) [data-tray-layout="left"] { transform: translateY(-50%); }
-:global(.studio-recorder) [data-tray-layout="right"] { transform: translateY(-50%); }
+:global(.studio-recorder) [data-tray-layout="left"] {
+  transform: translateY(-50%);
+}
+:global(.studio-recorder) [data-tray-layout="right"] {
+  transform: translateY(-50%);
+}
 :global(.studio-recorder) [data-tray-layout="left"],
 :global(.studio-recorder) [data-tray-layout="right"] {
   scrollbar-width: none;
@@ -57,12 +43,12 @@
 
 .languageMenuScroll::-webkit-scrollbar-track {
   background: rgba(255, 255, 255, 0.04);
-  border-radius: 999px;
+  border-radius: var(--radius-full);
 }
 
 .languageMenuScroll::-webkit-scrollbar-thumb {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0.2));
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   border: 1px solid rgba(255, 255, 255, 0.15);
 }
 
@@ -99,7 +85,7 @@
   justify-content: space-between;
   padding: 0.425rem 0.5rem;
   border-radius: 0.45rem;
-  font-size: 11px;
+  font-size: var(--font-size-sm);
   color: rgba(255, 255, 255, 0.72);
   background: transparent;
   border: 0;
@@ -112,11 +98,11 @@
 .languageMenuItem:hover,
 .languageMenuItem:focus-visible {
   background: rgba(255, 255, 255, 0.075);
-  color: #ffffff;
+  color: var(--text-strong);
   outline: none;
 }
 
 .languageMenuItemActive {
   background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
+  color: var(--text-strong);
 }

@@ -1,6 +1,6 @@
 /**
  * @file record.tsx
- * @description Main Recording View Route for foOom Screen Recorder.
+ * @description Main Recording View Route for foOm Screen Recorder.
  * Wires RecorderCanvas, FloatingRecordingControls, useScreenRecording, and usePersistentWebcam.
  */
 

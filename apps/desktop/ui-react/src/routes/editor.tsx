@@ -1,13 +1,16 @@
 /**
  * @file editor.tsx
- * @description Post-Recording Editor Route for foOom Screen Recorder.
+ * @description Post-Recording Editor Route for foOm Screen Recorder.
  * Renders AutoZoomEditor with Keyframe Log Handoff.
  */
 
-import React from "react";
+import { Suspense, lazy } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { AutoZoomEditor } from "../components/AutoZoomEditor";
-import { RecordingResult } from "../hooks/useScreenRecording";
+import type { RecordingResult } from "../hooks/useScreenRecording";
+
+const AutoZoomEditor = lazy(() =>
+  import("../components/AutoZoomEditor").then((m) => ({ default: m.AutoZoomEditor })),
+);
 
 export const Route = createFileRoute("/editor")({
   component: EditorPage,
@@ -32,5 +35,9 @@ function EditorPage() {
     );
   }
 
-  return <AutoZoomEditor recordingResult={lastResult} />;
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-neutral-950" />}>
+      <AutoZoomEditor recordingResult={lastResult} />
+    </Suspense>
+  );
 }

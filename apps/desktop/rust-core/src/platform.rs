@@ -275,6 +275,8 @@ mod native {
 
 #[cfg(any(not(windows), test))]
 mod ffmpeg_capture;
+#[cfg(target_os = "macos")]
+mod mac_cursor;
 
 #[cfg(not(windows))]
 pub use ffmpeg_capture::FfmpegBackend as NativeBackend;

@@ -6,7 +6,7 @@ import { clampFocusToScale } from "./focusUtils";
 import { clamp01, cubicBezier, smoothStep } from "./mathUtils";
 
 const CHAINED_ZOOM_PAN_GAP_MS = 1500;
-const CONNECTED_ZOOM_PAN_DURATION_MS = 1000;
+const CONNECTED_ZOOM_PAN_DURATION_MS = 750;
 const ZOOM_IN_OVERLAP_MS = 500;
 
 type DominantRegionOptions = {
@@ -39,7 +39,7 @@ function easeConnectedPan(value: number) {
 }
 
 export function computeRegionStrength(region: ZoomRegion, timeMs: number) {
-	const zoomInEnd = region.startMs + ZOOM_IN_OVERLAP_MS;
+	const zoomInEnd = Math.min(region.endMs, region.anchorTimeMs ?? region.startMs + ZOOM_IN_OVERLAP_MS);
 	const leadInStart = zoomInEnd - ZOOM_IN_TRANSITION_WINDOW_MS;
 	const leadOutEnd = region.endMs + TRANSITION_WINDOW_MS;
 
@@ -83,6 +83,7 @@ function getResolvedFocus(
 
 	if (
 		region.focusMode === "auto" &&
+		(region.followCursor === true || (region.followCursor === undefined && region.source !== "auto")) &&
 		cursorTelemetry &&
 		cursorTelemetry.length > 0 &&
 		timeMs !== undefined
@@ -105,15 +106,21 @@ function getConnectedRegionPairs(regions: ZoomRegion[]) {
 		const nextRegion = sortedRegions[index + 1];
 		const gapMs = nextRegion.startMs - currentRegion.endMs;
 
-		if (gapMs > CHAINED_ZOOM_PAN_GAP_MS) {
+		const autoAnchors = currentRegion.anchorTimeMs !== undefined && nextRegion.anchorTimeMs !== undefined;
+		if ((!autoAnchors && gapMs < 0) || gapMs > CHAINED_ZOOM_PAN_GAP_MS) {
 			continue;
 		}
+		const transitionStart = autoAnchors
+			? Math.max(currentRegion.anchorTimeMs!, currentRegion.endMs)
+			: currentRegion.endMs;
+		const transitionEnd = autoAnchors ? nextRegion.anchorTimeMs! : transitionStart + Math.min(CONNECTED_ZOOM_PAN_DURATION_MS, Math.max(200, gapMs));
+		if (transitionEnd <= transitionStart) continue;
 
 		pairs.push({
 			currentRegion,
 			nextRegion,
-			transitionStart: currentRegion.endMs,
-			transitionEnd: currentRegion.endMs + CONNECTED_ZOOM_PAN_DURATION_MS,
+			transitionStart,
+			transitionEnd,
 		});
 	}
 
@@ -130,7 +137,7 @@ function getActiveRegion(
 	const activeRegions = regions
 		.map((region) => {
 			const outgoingPair = connectedPairs.find((pair) => pair.currentRegion.id === region.id);
-			if (outgoingPair && timeMs > outgoingPair.currentRegion.endMs) {
+			if (outgoingPair && timeMs > outgoingPair.transitionStart) {
 				return { region, strength: 0 };
 			}
 
@@ -223,14 +230,20 @@ function getConnectedRegionTransition(
 				? interpolateCursorAt(cursorTelemetry, timeMs)
 				: null;
 		const currentFocus = clampFocusToScale(
-			currentRegion.focusMode === "auto" && sharedCursorFocus
+			currentRegion.focusMode === "auto" &&
+				(currentRegion.followCursor === true || (currentRegion.followCursor === undefined && currentRegion.source !== "auto")) &&
+				sharedCursorFocus
 				? sharedCursorFocus
 				: currentRegion.focus,
 			currentScale,
 			viewportRatio,
 		);
 		const nextFocus = clampFocusToScale(
-			nextRegion.focusMode === "auto" && sharedCursorFocus ? sharedCursorFocus : nextRegion.focus,
+			nextRegion.focusMode === "auto" &&
+				(nextRegion.followCursor === true || (nextRegion.followCursor === undefined && nextRegion.source !== "auto")) &&
+				sharedCursorFocus
+				? sharedCursorFocus
+				: nextRegion.focus,
 			nextScale,
 			viewportRatio,
 		);

@@ -8,7 +8,7 @@ interface WebcamFrameCrop {
 export type WebcamCanvasContext = Pick<
 	CanvasRenderingContext2D,
 	"drawImage" | "restore" | "save" | "scale" | "translate"
->;
+> & { filter?: string };
 
 export function drawWebcamFrameImage(
 	ctx: WebcamCanvasContext,
@@ -16,13 +16,32 @@ export function drawWebcamFrameImage(
 	crop: WebcamFrameCrop,
 	dest: WebcamFrameCrop,
 	mirrored = false,
+	filter = "none",
 ) {
-	if (mirrored) {
+	const hasFilter = filter !== "none" && "filter" in ctx;
+	if (mirrored || hasFilter) {
 		ctx.save();
 		try {
-			ctx.translate(dest.x + dest.width, dest.y);
-			ctx.scale(-1, 1);
-			ctx.drawImage(image, crop.x, crop.y, crop.width, crop.height, 0, 0, dest.width, dest.height);
+			if (hasFilter) {
+				ctx.filter = filter;
+			}
+			if (mirrored) {
+				ctx.translate(dest.x + dest.width, dest.y);
+				ctx.scale(-1, 1);
+				ctx.drawImage(image, crop.x, crop.y, crop.width, crop.height, 0, 0, dest.width, dest.height);
+			} else {
+				ctx.drawImage(
+					image,
+					crop.x,
+					crop.y,
+					crop.width,
+					crop.height,
+					dest.x,
+					dest.y,
+					dest.width,
+					dest.height,
+				);
+			}
 		} finally {
 			ctx.restore();
 		}

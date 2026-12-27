@@ -51,6 +51,7 @@ export interface CursorRecordingData {
   provider: CursorProviderKind;
   samples: CursorRecordingSample[];
   assets: NativeCursorAsset[];
+  motion?: { version: 1; events: import("../lib/motion/captureEvents").MotionEvent[] };
 }
 
 export interface CursorCapabilities {

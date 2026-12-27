@@ -1,6 +1,8 @@
 //! Native fallback capture through FFmpeg's AVFoundation and X11 devices.
 //! Wayland requires a portal/PipeWire adapter and is intentionally unavailable.
 #![allow(dead_code)]
+#[cfg(target_os = "macos")]
+use super::mac_cursor::{self, MacCursor};
 use super::*;
 use std::{
     fs,
@@ -113,10 +115,14 @@ impl CaptureBackend for FfmpegBackend {
             can_capture_system_audio: false,
             can_capture_camera: false,
             cursor_modes: if available {
-                vec![
+                let mut modes = vec![
                     CursorCaptureMode::Disabled,
                     CursorCaptureMode::BakedIntoVideo,
-                ]
+                ];
+                if cfg!(target_os = "macos") {
+                    modes.push(CursorCaptureMode::EditableTelemetry);
+                }
+                modes
             } else {
                 vec![]
             },
@@ -168,6 +174,20 @@ impl CaptureBackend for FfmpegBackend {
         for source in &mut sources {
             source.kind = kind;
         }
+        #[cfg(target_os = "macos")]
+        {
+            let displays = mac_cursor::displays();
+            for source in &mut sources {
+                if let Some((_, bounds)) =
+                    mac_screen_ordinal(source).and_then(|index| displays.get(index))
+                {
+                    let region = bounds.region();
+                    source.width = region.width;
+                    source.height = region.height;
+                    source.region = Some(region);
+                }
+            }
+        }
         if sources.is_empty() {
             return Err(error("No native screen capture source was found. Check FFmpeg device support and screen recording permission."));
         }
@@ -187,7 +207,8 @@ impl CaptureBackend for FfmpegBackend {
         {
             return Err(unsupported("This native capture fallback supports screen video only. Disable camera, microphone, system audio and keyboard capture."));
         }
-        if request.cursor_mode == CursorCaptureMode::EditableTelemetry {
+        let editable_cursor = request.cursor_mode == CursorCaptureMode::EditableTelemetry;
+        if editable_cursor && !cfg!(target_os = "macos") {
             return Err(unsupported("Editable cursor telemetry is unavailable in this native fallback. Select the system cursor."));
         }
         let sources = self.enumerate_sources(CaptureSourceKind::Display)?;
@@ -218,6 +239,21 @@ impl CaptureBackend for FfmpegBackend {
                 "AVFoundation region capture is not available; select a display.",
             ));
         }
+        #[cfg(target_os = "macos")]
+        let telemetry = if editable_cursor {
+            let index = mac_screen_ordinal(&source)
+                .ok_or_else(|| error("Invalid AVFoundation display ordinal"))?;
+            let (_, bounds) = mac_cursor::displays()
+                .get(index)
+                .copied()
+                .filter(|(_, bounds)| bounds.region().width > 0 && bounds.region().height > 0)
+                .ok_or_else(|| error("The selected display is no longer available."))?;
+            Some(MacCursor::start(bounds).map_err(|message| {
+                CaptureError::new(CaptureErrorCategory::PermissionDenied, message, true)
+            })?)
+        } else {
+            None
+        };
         let id = format!("proj_{}", chrono::Local::now().timestamp_micros());
         let dir = crate::db::get_recordings_dir();
         fs::create_dir_all(&dir).map_err(|e| error(e.to_string()))?;
@@ -237,6 +273,9 @@ impl CaptureBackend for FfmpegBackend {
             "0"
         };
         if cfg!(target_os = "macos") {
+            if editable_cursor {
+                command.arg("-copyts");
+            }
             let index = source
                 .id
                 .strip_prefix("avfoundation:")
@@ -267,10 +306,15 @@ impl CaptureBackend for FfmpegBackend {
                 ),
             ]);
         }
+        let filters = if editable_cursor {
+            "showinfo=checksum=0,setpts=PTS-STARTPTS,pad=ceil(iw/2)*2:ceil(ih/2)*2"
+        } else {
+            "pad=ceil(iw/2)*2:ceil(ih/2)*2"
+        };
         command.args([
             "-an",
             "-vf",
-            "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            filters,
             "-c:v",
             "libx264",
             "-preset",
@@ -282,6 +326,8 @@ impl CaptureBackend for FfmpegBackend {
             "-movflags",
             "+frag_keyframe+empty_moov+default_base_moof",
         ]);
+        #[cfg(target_os = "macos")]
+        let launch_host_ns = mac_cursor::host_now_ns();
         let child = command
             .arg(&video)
             .stdin(Stdio::piped())
@@ -303,8 +349,13 @@ impl CaptureBackend for FfmpegBackend {
             log,
             source,
             finished: false,
+            editable_cursor,
+            #[cfg(target_os = "macos")]
+            telemetry,
+            #[cfg(target_os = "macos")]
+            launch_host_ns,
         };
-        session.write_document(0, true)?;
+        session.write_document(0, true, &[], false)?;
         std::thread::sleep(Duration::from_millis(300));
         if session
             .child
@@ -326,6 +377,43 @@ struct FfmpegSession {
     log: PathBuf,
     source: CaptureSourceDescriptor,
     finished: bool,
+    editable_cursor: bool,
+    #[cfg(target_os = "macos")]
+    telemetry: Option<MacCursor>,
+    #[cfg(target_os = "macos")]
+    launch_host_ns: Option<u64>,
+}
+
+fn mac_screen_ordinal(source: &CaptureSourceDescriptor) -> Option<usize> {
+    source
+        .title
+        .as_deref()?
+        .strip_prefix("Capture screen ")?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn first_frame_host_ns(log: &str) -> Option<u64> {
+    let mut time_base = None;
+    for line in log.lines().filter(|line| line.contains("Parsed_showinfo_")) {
+        if let Some((_, value)) = line.split_once("config in time_base:") {
+            let (numerator, denominator) = value.trim().split(',').next()?.split_once('/')?;
+            time_base = Some((
+                numerator.parse::<u128>().ok()?,
+                denominator.parse::<u128>().ok()?,
+            ));
+        } else if let Some((_, value)) = line.split_once("pts:") {
+            let ticks = value.split_whitespace().next()?.parse::<u128>().ok()?;
+            let (numerator, denominator) = time_base?;
+            let ns = ticks
+                .checked_mul(numerator)?
+                .checked_mul(1_000_000_000)?
+                .checked_div(denominator)?;
+            return u64::try_from(ns).ok().filter(|&ns| ns > 0);
+        }
+    }
+    None
 }
 impl FfmpegSession {
     fn diagnostic(&self) -> String {
@@ -340,8 +428,14 @@ impl FfmpegSession {
             .collect::<Vec<_>>()
             .join("\n")
     }
-    fn write_document(&self, duration: u64, recovery: bool) -> Result<(), CaptureError> {
-        let data = serde_json::json!({"documentVersion":1,"id":self.id,"name":"Native recording","createdAt":chrono::Local::now().to_rfc3339(),"width":self.source.width,"height":self.source.height,"duration":duration,"events":[],"pauses":[],"source":self.source,"cursorEnabled":false,"media":{"rawVideoPath":self.video,"metadataPath":self.document},"editor":{},"recovery":{"interrupted":recovery,"telemetryUnavailable":true}});
+    fn write_document(
+        &self,
+        duration: u64,
+        recovery: bool,
+        events: &[serde_json::Value],
+        telemetry_ready: bool,
+    ) -> Result<(), CaptureError> {
+        let data = serde_json::json!({"documentVersion":1,"id":self.id,"name":"Native recording","createdAt":chrono::Local::now().to_rfc3339(),"width":self.source.width,"height":self.source.height,"captureX":0,"captureY":0,"duration":duration,"events":events,"pauses":[],"source":self.source,"cursorEnabled":self.editable_cursor,"media":{"rawVideoPath":self.video,"metadataPath":self.document},"editor":{},"recovery":{"interrupted":recovery,"telemetryUnavailable":!telemetry_ready}});
         let mut file = fs::File::create(&self.document).map_err(|e| error(e.to_string()))?;
         serde_json::to_writer_pretty(&mut file, &data).map_err(|e| error(e.to_string()))?;
         file.sync_all().map_err(|e| error(e.to_string()))
@@ -374,6 +468,10 @@ impl CaptureSession for FfmpegSession {
         mut self: Box<Self>,
         _options: CaptureFinishOptions,
     ) -> Result<CaptureArtifacts, CaptureError> {
+        #[cfg(target_os = "macos")]
+        let captured_events = self.telemetry.take().map(|mut recorder| recorder.finish());
+        #[cfg(target_os = "macos")]
+        let stop_host_ns = mac_cursor::host_now_ns();
         if let Some(mut stdin) = self.child.stdin.take() {
             stdin.write_all(b"q\n").map_err(|e| error(e.to_string()))?;
         }
@@ -427,7 +525,30 @@ impl CaptureSession for FfmpegSession {
             .ok_or_else(|| {
                 error("Could not determine captured duration. Media retained for recovery.")
             })?;
-        self.write_document(duration, false)?;
+        #[cfg(target_os = "macos")]
+        let (events, telemetry_ready) = match (
+            captured_events,
+            first_frame_host_ns(&log).filter(|epoch| {
+                self.launch_host_ns
+                    .zip(stop_host_ns)
+                    .is_some_and(|(start, stop)| (start..=stop).contains(epoch))
+            }),
+        ) {
+            (Some(events), Some(epoch)) => (
+                mac_cursor::document_events(
+                    &events,
+                    epoch,
+                    duration,
+                    self.source.width,
+                    self.source.height,
+                ),
+                true,
+            ),
+            _ => (Vec::new(), false),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (events, telemetry_ready) = (Vec::new(), false);
+        self.write_document(duration, false, &events, telemetry_ready)?;
         crate::db::create_project(
             &self.id,
             "Native recording",
@@ -484,5 +605,13 @@ mod tests {
         let sources=parse_mac_screens("[AVFoundation indev @ 0x1] [0] FaceTime HD Camera\n[AVFoundation indev @ 0x1] [1] Capture screen 0\n[AVFoundation indev @ 0x1] [2] Capture screen 1");
         assert_eq!(sources.len(), 2);
         assert_eq!(sources[0].id, "avfoundation:1");
+        assert_eq!(mac_screen_ordinal(&sources[0]), Some(0));
+        assert_eq!(mac_screen_ordinal(&sources[1]), Some(1));
+    }
+    #[test]
+    fn uses_exact_pts_even_after_long_system_uptime() {
+        let log = "[Parsed_showinfo_0 @ abc] config in time_base: 1/1000000, frame_rate: 60/1\n[Parsed_showinfo_0 @ abc] n: 0 pts: 872435623123 pts_time:872436\n";
+        assert_eq!(first_frame_host_ns(log), Some(872_435_623_123_000));
+        assert_eq!(first_frame_host_ns("no frames"), None);
     }
 }

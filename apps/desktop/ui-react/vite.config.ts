@@ -17,7 +17,10 @@ function desktopBundleSizeGuardPlugin(): Plugin {
     name: "desktop-bundle-size-guard",
     closeBundle() {
       const distDir = path.resolve(process.cwd(), "dist");
-      const excludedPaths = [path.join(distDir, "downloads")];
+      const excludedPaths = [path.join(distDir, "downloads"), path.join(distDir, "__caption-test-speech.wav")];
+      for (const name of fs.existsSync(distDir) ? fs.readdirSync(distDir) : []) {
+        if (name.startsWith("__autozoom-")) excludedPaths.push(path.join(distDir, name));
+      }
 
       for (const excludedPath of excludedPaths) {
         fs.rmSync(excludedPath, { recursive: true, force: true });
@@ -59,5 +62,25 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (id.includes("pixi.js") || id.includes("pixi-filters")) return "vendor-pixi";
+          if (id.includes("recharts") || id.includes("d3-")) return "vendor-charts";
+          if (id.includes("@huggingface/transformers") || id.includes("onnxruntime")) return "vendor-ai";
+          if (id.includes("@radix-ui")) return "vendor-radix";
+          if (id.includes("lucide-react") || id.includes("react-icons")) return "vendor-icons";
+          if (id.includes("framer-motion") || id.includes("node_modules/motion/")) return "vendor-motion";
+          if (
+            id.includes("node_modules/react/") ||
+            id.includes("node_modules/react-dom/") ||
+            id.includes("@tanstack/react-router")
+          ) {
+            return "vendor-react";
+          }
+        },
+      },
+    },
   },
 });

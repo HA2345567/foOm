@@ -1,4 +1,4 @@
-import { HelpCircle, Settings2 } from "lucide-react";
+import { HelpCircle, Settings2 } from "@/components/icons/MacIcons";
 import { useScopedT } from "@/contexts/I18nContext";
 import { useShortcuts } from "@/contexts/ShortcutsContext";
 import { FIXED_SHORTCUTS, formatBinding, SHORTCUT_ACTIONS } from "@/lib/shortcuts";

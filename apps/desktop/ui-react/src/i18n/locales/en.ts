@@ -208,6 +208,8 @@ export const en: Catalog = {
     "exportFormat.gifDescription": "Looping, lightweight, and ideal for sharing.",
     "exportFormat.mp4Description": "High-quality video for any platform.",
     "exportFormat.mp4Video": "MP4 video",
+    "exportFormat.webmVideo": "WebM video",
+    "exportFormat.webmDescription": "VP9 + Opus web-ready container.",
     "fontStyles.classic": "Classic",
     "fontStyles.clean": "Clean",
     "fontStyles.deco": "Deco",

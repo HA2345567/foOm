@@ -1,7 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect } from "react";
-import { LaunchWindow } from "@/components/launch/LaunchWindow";
+import { Suspense, lazy, useEffect } from "react";
 import { TooltipProvider } from "@/components/ui/tooltip";
+
+const LaunchWindow = lazy(() =>
+  import("@/components/launch/LaunchWindow").then((m) => ({ default: m.LaunchWindow })),
+);
 
 export const Route = createFileRoute("/overlay/recording")({
   component: OverlayRecordingRoute,
@@ -23,7 +26,9 @@ function OverlayRecordingRoute() {
 
   return (
     <TooltipProvider>
-      <LaunchWindow />
+      <Suspense fallback={null}>
+        <LaunchWindow />
+      </Suspense>
     </TooltipProvider>
   );
 }

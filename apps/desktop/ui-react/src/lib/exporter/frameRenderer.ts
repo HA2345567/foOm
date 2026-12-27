@@ -1,4 +1,9 @@
-import { layoutWithPadding, type PaddingEdges } from "@/lib/canvasPadding";
+import { cameraFaceCrop } from "@/lib/cameraFaceTrack";
+import {
+	layoutWithPadding,
+	resolveCameraLayoutWithPadding,
+	type PaddingEdges,
+} from "@/lib/canvasPadding";
 import {
 	Application,
 	BlurFilter,
@@ -11,6 +16,7 @@ import {
 import { MotionBlurFilter } from "pixi-filters/motion-blur";
 import type {
 	AnnotationRegion,
+	CameraLayoutRegion,
 	CropRegion,
 	Rotation3D,
 	SpeedRegion,
@@ -23,6 +29,8 @@ import {
 	getZoomScale,
 	isRotation3DIdentity,
 	lerpRotation3D,
+	ROTATION_3D_PRESETS,
+	type Rotation3DPreset,
 } from "@/components/video-editor/types";
 import {
 	AUTO_FOLLOW_PARAMS,
@@ -40,12 +48,14 @@ import {
 	applyZoomTransform,
 	computeFocusFromTransform,
 	computeZoomTransform,
+	plannedZoomTransform,
 	createMotionBlurState,
 	type MotionBlurState,
 } from "@/components/video-editor/videoPlayback/zoomTransform";
 import {
 	getWebcamLayoutPresetDefinition,
 	reactiveWebcamScale,
+	isPanelWebcamLayout,
 	type Size,
 	type StyledRenderRect,
 } from "@/lib/compositeLayout";
@@ -64,6 +74,8 @@ import { BackgroundLoadError, classifyWallpaper, resolveImageWallpaperUrl } from
 import { drawCanvasClipPath } from "@/lib/webcamMaskShapes";
 import type { CursorRecordingData } from "@/native/contracts";
 import { renderAnnotations } from "./annotationRenderer";
+import { renderLoupeRegions } from "@/lib/loupeRenderer";
+import { buildWebcamFilterString, type LoupeRegion, type WebcamColorGrading } from "@/components/vedio-editor/types";
 import {
 	getLinearGradientPoints,
 	getRadialGradientShape,
@@ -72,11 +84,18 @@ import {
 } from "./gradientParser";
 import { createThreeDPass, type ThreeDPass } from "./threeDPass";
 import { drawWebcamFrameImage } from "./webcamFrameDrawing";
+import { applyForegroundMask, copyForegroundMask, createWebcamCutoutSegmenter } from "@/lib/webcamCutout";
+import type { ImageSegmenter } from "@mediapipe/tasks-vision";
 
 interface FrameRenderConfig {
 	width: number;
 	height: number;
 	wallpaper: string;
+	backgroundOpacity?: number;
+	backgroundFit?: "cover" | "contain" | "fill";
+	frameBorderWidth?: number;
+	frameBorderColor?: string;
+	frameBorderOpacity?: number;
 	zoomRegions: ZoomRegion[];
 	showShadow: boolean;
 	shadowIntensity: number;
@@ -99,10 +118,16 @@ interface FrameRenderConfig {
 	webcamLayoutPreset?: WebcamLayoutPreset;
 	webcamMaskShape?: import("@/components/video-editor/types").WebcamMaskShape;
 	webcamMirrored?: boolean;
+	webcamColorGrading?: WebcamColorGrading;
+	webcamFaceTrack?: import("@/lib/cameraFaceTrack").CameraFaceSample[];
 	webcamReactiveZoom?: boolean;
 	webcamSizePreset?: WebcamSizePreset;
 	webcamPosition?: { cx: number; cy: number } | null;
+	cameraLayoutRegions?: CameraLayoutRegion[];
+	threeDRotationPreset?: Rotation3DPreset | null;
+	threeDReflection?: number;
 	annotationRegions?: AnnotationRegion[];
+	loupeRegions?: LoupeRegion[];
 	speedRegions?: SpeedRegion[];
 	previewWidth?: number;
 	previewHeight?: number;
@@ -129,6 +154,9 @@ interface LayoutCache {
 	maskRect: { x: number; y: number; width: number; height: number };
 	maskBorderRadius: number;
 	webcamRect: StyledRenderRect | null;
+	screenVisible: boolean;
+	webcamCutout: boolean;
+	activeLayoutPreset: WebcamLayoutPreset;
 }
 
 // Renders video frames with all effects (background, zoom, crop, blur, shadow) to an offscreen canvas for export.
@@ -165,6 +193,11 @@ export class FrameRenderer {
 	private zoomSpringState = createZoomSpringState();
 	private prevTargetProgress = 0;
 	private isLinux = false;
+	private webcamCutoutSegmenter: ImageSegmenter | null = null;
+	private webcamCutoutMask: ImageData | null = null;
+	private webcamCutoutFrameCanvas: HTMLCanvasElement | null = null;
+	private webcamCutoutMaskCanvas: HTMLCanvasElement | null = null;
+	private lastWebcamCutoutTimestampMs = -1;
 
 	constructor(config: FrameRenderConfig) {
 		this.config = config;
@@ -212,6 +245,14 @@ export class FrameRenderer {
 
 		// Background renders separately, not in PixiJS
 		await this.setupBackground();
+		const needsCutoutSegmenter =
+			this.config.webcamLayoutPreset === "camera-cutout" ||
+			Boolean(this.config.cameraLayoutRegions?.some((r) => r.layoutPreset === "camera-cutout"));
+		if (needsCutoutSegmenter && this.config.webcamSize) {
+			this.webcamCutoutSegmenter = await createWebcamCutoutSegmenter();
+			this.webcamCutoutFrameCanvas = document.createElement("canvas");
+			this.webcamCutoutMaskCanvas = document.createElement("canvas");
+		}
 
 		this.blurFilter = new BlurFilter();
 		this.blurFilter.quality = 5;
@@ -395,9 +436,11 @@ export class FrameRenderer {
 			oldTexture.destroy(true);
 		}
 
-		this.updateLayout(webcamFrame);
-
-		const timeMs = this.currentVideoTime * 1000;
+		const timeMs = Math.max(0, this.currentVideoTime * 1000);
+		this.updateLayout(webcamFrame, timeMs);
+		if (this.layoutCache?.webcamCutout && webcamFrame && this.webcamCutoutSegmenter) {
+			await this.updateWebcamCutoutMask(webcamFrame, timeMs);
+		}
 		const TICKS_PER_FRAME = 1;
 
 		let maxMotionIntensity = 0;
@@ -443,7 +486,8 @@ export class FrameRenderer {
 
 		// Skip baking the shadow when the rotation pass will run; bilinear sampling would
 		// alias it to a hard edge. Re-applied fresh after rotation.
-		const willRotate = !isRotation3DIdentity(this.currentRotation3D);
+		const reflectionIntensity = Math.min(1, Math.max(0, this.config.threeDReflection ?? 0));
+		const willRotate = !isRotation3DIdentity(this.currentRotation3D) || reflectionIntensity > 0.01;
 		this.compositeWithShadows(webcamFrame, !willRotate);
 
 		await this.drawNativeCursor(timeMs);
@@ -452,7 +496,8 @@ export class FrameRenderer {
 		if (
 			this.config.annotationRegions &&
 			this.config.annotationRegions.length > 0 &&
-			this.foregroundCtx
+			this.foregroundCtx &&
+			this.layoutCache?.screenVisible
 		) {
 			const previewWidth = this.config.previewWidth ?? this.config.width;
 			const previewHeight = this.config.previewHeight ?? this.config.height;
@@ -470,9 +515,28 @@ export class FrameRenderer {
 			);
 		}
 
+		if (
+			this.config.loupeRegions &&
+			this.config.loupeRegions.length > 0 &&
+			this.foregroundCtx &&
+			this.foregroundCanvas &&
+			this.layoutCache?.screenVisible
+		) {
+			renderLoupeRegions(
+				this.foregroundCtx,
+				this.foregroundCanvas,
+				this.config.loupeRegions,
+				timeMs,
+			);
+		}
+
 		// Rotate foreground only; wallpaper (on compositeCanvas) stays untouched
 		if (willRotate && this.threeDPass && this.foregroundCanvas && this.foregroundCtx) {
-			const passCanvas = this.threeDPass.apply(this.foregroundCanvas, this.currentRotation3D);
+			const passCanvas = this.threeDPass.apply(
+				this.foregroundCanvas,
+				this.currentRotation3D,
+				reflectionIntensity,
+			);
 			const w = this.foregroundCanvas.width;
 			const h = this.foregroundCanvas.height;
 			this.foregroundCtx.clearRect(0, 0, w, h);
@@ -528,6 +592,9 @@ export class FrameRenderer {
 	// the static maskRect and a static clip would crop it. Mirrors the preview.
 	private cameraAwareMaskRect() {
 		if (!this.layoutCache) return null;
+		if (isPanelWebcamLayout(this.layoutCache.activeLayoutPreset) && this.layoutCache.webcamRect) {
+			return { ...this.layoutCache.maskRect, br: this.layoutCache.maskBorderRadius };
+		}
 		const { x: maskX, y: maskY, width: maskW, height: maskH } = this.layoutCache.maskRect;
 		const camS = this.animationState.appliedScale;
 		const camX = this.animationState.x;
@@ -545,7 +612,7 @@ export class FrameRenderer {
 	}
 
 	private async drawNativeCursor(timeMs: number) {
-		if (!this.foregroundCtx || !this.layoutCache) {
+		if (!this.foregroundCtx || !this.layoutCache || !this.layoutCache.screenVisible) {
 			return;
 		}
 
@@ -617,7 +684,7 @@ export class FrameRenderer {
 			timeMs,
 		});
 		// Clip only when explicitly enabled; by default the cursor may overflow the canvas
-		const cursorClip = this.config.cursorClipToBounds === true ? this.cameraAwareMaskRect() : null;
+		const cursorClip = this.config.cursorClipToBounds === true || isPanelWebcamLayout(this.layoutCache.activeLayoutPreset) ? this.cameraAwareMaskRect() : null;
 		this.foregroundCtx.save();
 		this.foregroundCtx.beginPath();
 		if (cursorClip) {
@@ -670,7 +737,7 @@ export class FrameRenderer {
 		console.warn(`[FrameRenderer] ${message}:`, error);
 	}
 
-	private updateLayout(webcamFrame?: VideoFrame | null): void {
+	private updateLayout(webcamFrame?: VideoFrame | null, timeMs = 0): void {
 		if (!this.app || !this.videoSprite || !this.maskGraphics || !this.videoContainer) return;
 
 		const { width, height } = this.config;
@@ -685,15 +752,36 @@ export class FrameRenderer {
 
 		const croppedVideoWidth = videoWidth * (cropEndX - cropStartX);
 		const croppedVideoHeight = videoHeight * (cropEndY - cropStartY);
-		const compositeLayout = layoutWithPadding({
-			canvasSize: { width, height },
-			screenSize: { width: croppedVideoWidth, height: croppedVideoHeight },
-			webcamSize: webcamFrame ? this.config.webcamSize : null,
-			layoutPreset: this.config.webcamLayoutPreset,
-			webcamSizePreset: this.config.webcamSizePreset,
-			webcamPosition: this.config.webcamPosition,
-			webcamMaskShape: this.config.webcamMaskShape,
-		}, padding, this.config.paddingEdges);
+		const resolvedLayout = this.config.cameraLayoutRegions?.length
+			? resolveCameraLayoutWithPadding({
+					regions: this.config.cameraLayoutRegions,
+					timeMs,
+					fallback: {
+						layoutPreset: this.config.webcamLayoutPreset ?? "picture-in-picture",
+						webcamMaskShape: this.config.webcamMaskShape ?? "rectangle",
+						webcamSizePreset: this.config.webcamSizePreset ?? 17,
+						webcamPosition: this.config.webcamPosition ?? null,
+					},
+					canvasSize: { width, height },
+					screenSize: { width: croppedVideoWidth, height: croppedVideoHeight },
+					webcamSize: webcamFrame ? this.config.webcamSize : null,
+					padding,
+					edges: this.config.paddingEdges,
+				})
+			: null;
+		const activeLayoutPreset: WebcamLayoutPreset =
+			resolvedLayout?.activeConfig.layoutPreset ?? this.config.webcamLayoutPreset ?? "picture-in-picture";
+		const compositeLayout = resolvedLayout
+			? resolvedLayout.layout
+			: layoutWithPadding({
+					canvasSize: { width, height },
+					screenSize: { width: croppedVideoWidth, height: croppedVideoHeight },
+					webcamSize: webcamFrame ? this.config.webcamSize : null,
+					layoutPreset: this.config.webcamLayoutPreset,
+					webcamSizePreset: this.config.webcamSizePreset,
+					webcamPosition: this.config.webcamPosition,
+					webcamMaskShape: this.config.webcamMaskShape,
+				}, padding, this.config.paddingEdges);
 		if (!compositeLayout) return;
 
 		const screenRect = compositeLayout.screenRect;
@@ -706,7 +794,7 @@ export class FrameRenderer {
 				screenRect.height / croppedVideoHeight,
 			);
 		} else {
-			scale = screenRect.width / croppedVideoWidth;
+			scale = Math.min(screenRect.width / croppedVideoWidth, screenRect.height / croppedVideoHeight);
 		}
 
 		this.videoSprite.width = videoWidth * scale;
@@ -730,12 +818,7 @@ export class FrameRenderer {
 		const previewWidth = this.config.previewWidth ?? this.config.width;
 		const previewHeight = this.config.previewHeight ?? this.config.height;
 		const canvasScaleFactor = Math.min(width / previewWidth, height / previewHeight);
-		const scaledBorderRadius =
-			compositeLayout.screenBorderRadius != null
-				? compositeLayout.screenBorderRadius
-				: compositeLayout.screenCover
-					? 0
-					: borderRadius * canvasScaleFactor;
+		const scaledBorderRadius = compositeLayout.screenCover ? 0 : borderRadius * canvasScaleFactor;
 
 		this.maskGraphics.clear();
 		this.maskGraphics.roundRect(0, 0, screenRect.width, screenRect.height, scaledBorderRadius);
@@ -756,7 +839,35 @@ export class FrameRenderer {
 			maskRect: compositeLayout.screenRect,
 			maskBorderRadius: scaledBorderRadius,
 			webcamRect: compositeLayout.webcamRect,
+			screenVisible: compositeLayout.screenVisible !== false,
+			webcamCutout: compositeLayout.webcamCutout === true,
+			activeLayoutPreset,
 		};
+		if (this.videoContainer) this.videoContainer.visible = compositeLayout.screenVisible !== false;
+	}
+
+	private async updateWebcamCutoutMask(frame: VideoFrame, timestampMs: number): Promise<void> {
+		if (!this.webcamCutoutSegmenter) return;
+		const monotonicTimestamp = Math.max(Math.round(timestampMs), this.lastWebcamCutoutTimestampMs + 1);
+		this.lastWebcamCutoutTimestampMs = monotonicTimestamp;
+		await new Promise<void>((resolve, reject) => {
+			try {
+				this.webcamCutoutSegmenter!.segmentForVideo(frame, monotonicTimestamp, (result) => {
+					try {
+						const mask = result.confidenceMasks?.[0];
+						if (!mask) throw new Error("Camera cutout mask was not produced");
+						this.webcamCutoutMask = copyForegroundMask(mask);
+						resolve();
+					} catch (error) {
+						reject(error);
+					} finally {
+						result.close();
+					}
+				});
+			} catch (error) {
+				reject(error);
+			}
+		});
 	}
 
 	private updateAnimationState(timeMs: number): number {
@@ -773,10 +884,13 @@ export class FrameRenderer {
 		let targetFocus = { ...defaultFocus };
 		let targetProgress = 0;
 
+		const baseRot = this.config.threeDRotationPreset
+			? ROTATION_3D_PRESETS[this.config.threeDRotationPreset]
+			: DEFAULT_ROTATION_3D;
 		this.currentRotation3D =
-			region && strength > 0
-				? lerpRotation3D(DEFAULT_ROTATION_3D, rotation3D, strength)
-				: { ...DEFAULT_ROTATION_3D };
+			region && strength > 0 && !isRotation3DIdentity(rotation3D)
+				? lerpRotation3D(baseRot, rotation3D, strength)
+				: { ...baseRot };
 
 		if (region && strength > 0) {
 			const zoomScale = blendedScale ?? getZoomScale(region);
@@ -817,6 +931,7 @@ export class FrameRenderer {
 				const startTransform = computeZoomTransform({
 					stageSize: this.layoutCache.stageSize,
 					baseMask: this.layoutCache.maskRect,
+			viewport: isPanelWebcamLayout(this.layoutCache.activeLayoutPreset) ? this.layoutCache.maskRect : undefined,
 					zoomScale: transition.startScale,
 					zoomProgress: 1,
 					focusX: transition.startFocus.cx,
@@ -825,6 +940,7 @@ export class FrameRenderer {
 				const endTransform = computeZoomTransform({
 					stageSize: this.layoutCache.stageSize,
 					baseMask: this.layoutCache.maskRect,
+			viewport: isPanelWebcamLayout(this.layoutCache.activeLayoutPreset) ? this.layoutCache.maskRect : undefined,
 					zoomScale: transition.endScale,
 					zoomProgress: 1,
 					focusX: transition.endFocus.cx,
@@ -843,6 +959,7 @@ export class FrameRenderer {
 				targetFocus = computeFocusFromTransform({
 					stageSize: this.layoutCache.stageSize,
 					baseMask: this.layoutCache.maskRect,
+			viewport: isPanelWebcamLayout(this.layoutCache.activeLayoutPreset) ? this.layoutCache.maskRect : undefined,
 					zoomScale: interpolatedTransform.scale,
 					x: interpolatedTransform.x,
 					y: interpolatedTransform.y,
@@ -865,6 +982,7 @@ export class FrameRenderer {
 		const projectedTransform = computeZoomTransform({
 			stageSize: this.layoutCache.stageSize,
 			baseMask: this.layoutCache.maskRect,
+			viewport: isPanelWebcamLayout(this.layoutCache.activeLayoutPreset) ? this.layoutCache.maskRect : undefined,
 			zoomScale: state.scale,
 			zoomProgress: state.progress,
 			focusX: state.focusX,
@@ -878,7 +996,13 @@ export class FrameRenderer {
 		let appliedScale: number;
 		let appliedX: number;
 		let appliedY: number;
-		if (this.prevAnimationTimeMs == null || dtMs <= 0 || dtMs > 80) {
+		const planned = plannedZoomTransform(this.config.zoomRegions, timeMs, region, {
+			stageSize: this.layoutCache.stageSize, baseMask: this.layoutCache.maskRect,
+		}, this.config.cropRegion);
+		if (planned) {
+			resetZoomSpring(this.zoomSpringState, planned);
+			({ scale: appliedScale, x: appliedX, y: appliedY } = planned);
+		} else if (this.prevAnimationTimeMs == null || dtMs <= 0 || dtMs > 80) {
 			resetZoomSpring(this.zoomSpringState, projectedTransform);
 			appliedScale = projectedTransform.scale;
 			appliedX = projectedTransform.x;
@@ -967,14 +1091,30 @@ export class FrameRenderer {
 		bgCtx.clearRect(0, 0, w, h);
 		if (this.backgroundSprite) {
 			const bgCanvas = this.backgroundSprite;
+			const bgOpacity = Math.max(0, Math.min(1, this.config.backgroundOpacity ?? 1));
+			const fit = this.config.backgroundFit ?? "cover";
+			const drawBg = () => {
+				if (fit === "contain" && bgCanvas.width > 0 && bgCanvas.height > 0) {
+					const scale = Math.min(w / bgCanvas.width, h / bgCanvas.height);
+					const dw = bgCanvas.width * scale;
+					const dh = bgCanvas.height * scale;
+					bgCtx.drawImage(bgCanvas, (w - dw) / 2, (h - dh) / 2, dw, dh);
+				} else if (fit === "cover" && bgCanvas.width > 0 && bgCanvas.height > 0) {
+					const scale = Math.max(w / bgCanvas.width, h / bgCanvas.height);
+					const dw = bgCanvas.width * scale;
+					const dh = bgCanvas.height * scale;
+					bgCtx.drawImage(bgCanvas, (w - dw) / 2, (h - dh) / 2, dw, dh);
+				} else {
+					bgCtx.drawImage(bgCanvas, 0, 0, w, h);
+				}
+			};
+			bgCtx.save();
+			bgCtx.globalAlpha = bgOpacity;
 			if (this.config.showBlur) {
-				bgCtx.save();
 				bgCtx.filter = "blur(6px)"; // Canvas blur is weaker than CSS
-				bgCtx.drawImage(bgCanvas, 0, 0, w, h);
-				bgCtx.restore();
-			} else {
-				bgCtx.drawImage(bgCanvas, 0, 0, w, h);
 			}
+			drawBg();
+			bgCtx.restore();
 		} else {
 			console.warn("[FrameRenderer] No background sprite found during compositing!");
 		}
@@ -982,6 +1122,13 @@ export class FrameRenderer {
 		// Foreground (transparent): recording + webcam. Shadow baked here only on the
 		// flat path; the 3D path applies it after rotation (see renderFrame).
 		fgCtx.clearRect(0, 0, w, h);
+		const fixedScreenPanel = isPanelWebcamLayout(this.layoutCache?.activeLayoutPreset ?? this.config.webcamLayoutPreset) && this.layoutCache?.webcamRect;
+		if (fixedScreenPanel && this.layoutCache) {
+			const rect = this.layoutCache.maskRect;
+			fgCtx.save(); fgCtx.beginPath();
+			fgCtx.roundRect(rect.x, rect.y, rect.width, rect.height, this.layoutCache.maskBorderRadius);
+			fgCtx.clip();
+		}
 		if (
 			applyShadowToRecording &&
 			this.config.showShadow &&
@@ -1010,15 +1157,18 @@ export class FrameRenderer {
 			fgCtx.drawImage(videoCanvas, 0, 0, w, h);
 		}
 
+		if (fixedScreenPanel) fgCtx.restore();
 		const webcamRect = this.layoutCache?.webcamRect ?? null;
 		if (webcamFrame && webcamRect) {
-			const preset = getWebcamLayoutPresetDefinition(this.config.webcamLayoutPreset);
+			const activePreset = this.layoutCache?.activeLayoutPreset ?? this.config.webcamLayoutPreset;
+			const preset = getWebcamLayoutPresetDefinition(activePreset);
 			const shape = webcamRect.maskShape ?? this.config.webcamMaskShape ?? "rectangle";
 			// Scale the PiP webcam inversely with the eased zoom, anchoring the shrink to the
 			// docked corner (bottom-right by default) like the preview, so it stays flush to the
 			// edges instead of drifting toward center.
 			const reactiveFactor =
-				this.config.webcamReactiveZoom && this.config.webcamLayoutPreset === "picture-in-picture"
+				this.config.webcamReactiveZoom &&
+				(activePreset === "picture-in-picture" || activePreset === "camera-cutout")
 					? reactiveWebcamScale(this.animationState.appliedScale)
 					: 1;
 			const camPos = this.config.webcamPosition;
@@ -1042,14 +1192,22 @@ export class FrameRenderer {
 				("displayHeight" in webcamFrame && webcamFrame.displayHeight > 0
 					? webcamFrame.displayHeight
 					: webcamFrame.codedHeight) || webcamRect.height;
+			const containWebcam = webcamRect.fit === "contain";
+			const containScale = Math.min(drawRect.width / sourceWidth, drawRect.height / sourceHeight);
+			const imageRect = containWebcam ? {
+				x: drawRect.x + (drawRect.width - sourceWidth * containScale) / 2,
+				y: drawRect.y + (drawRect.height - sourceHeight * containScale) / 2,
+				width: sourceWidth * containScale, height: sourceHeight * containScale,
+			} : drawRect;
 			const sourceAspect = sourceWidth / sourceHeight;
 			const targetAspect = webcamRect.width / webcamRect.height;
 			const sourceCropWidth =
-				sourceAspect > targetAspect ? Math.round(sourceHeight * targetAspect) : sourceWidth;
+                !containWebcam && sourceAspect > targetAspect ? sourceHeight * targetAspect : sourceWidth;
 			const sourceCropHeight =
-				sourceAspect > targetAspect ? sourceHeight : Math.round(sourceWidth / targetAspect);
-			const sourceCropX = Math.max(0, Math.round((sourceWidth - sourceCropWidth) / 2));
-			const sourceCropY = Math.max(0, Math.round((sourceHeight - sourceCropHeight) / 2));
+                containWebcam || sourceAspect > targetAspect ? sourceHeight : sourceWidth / targetAspect;
+            const faceCrop = cameraFaceCrop(sourceWidth, sourceHeight, webcamRect.width, webcamRect.height, this.config.webcamFaceTrack, this.currentVideoTime * 1000);
+            const sourceCropX = containWebcam ? 0 : faceCrop.x;
+            const sourceCropY = containWebcam ? 0 : faceCrop.y;
 			fgCtx.save();
 			drawCanvasClipPath(
 				fgCtx,
@@ -1060,18 +1218,36 @@ export class FrameRenderer {
 				shape,
 				drawRect.borderRadius,
 			);
-			if (preset.shadow) {
-				fgCtx.shadowColor = preset.shadow.color;
-				fgCtx.shadowBlur = preset.shadow.blur;
-				fgCtx.shadowOffsetX = preset.shadow.offsetX;
-				fgCtx.shadowOffsetY = preset.shadow.offsetY;
+			const isCutout = Boolean(this.layoutCache?.webcamCutout);
+			if (!isCutout) {
+				if (preset.shadow) {
+					fgCtx.shadowColor = preset.shadow.color;
+					fgCtx.shadowBlur = preset.shadow.blur;
+					fgCtx.shadowOffsetX = preset.shadow.offsetX;
+					fgCtx.shadowOffsetY = preset.shadow.offsetY;
+				}
+				fgCtx.fillStyle = "#000000";
+				fgCtx.fill();
 			}
-			fgCtx.fillStyle = "#000000";
-			fgCtx.fill();
 			fgCtx.clip();
+			let webcamImage: CanvasImageSource = webcamFrame as unknown as CanvasImageSource;
+			if (
+				this.layoutCache?.webcamCutout &&
+				this.webcamCutoutMask &&
+				this.webcamCutoutFrameCanvas &&
+				this.webcamCutoutMaskCanvas
+			) {
+				applyForegroundMask(
+					this.webcamCutoutFrameCanvas,
+					this.webcamCutoutMaskCanvas,
+					webcamImage,
+					this.webcamCutoutMask,
+				);
+				webcamImage = this.webcamCutoutFrameCanvas;
+			}
 			drawWebcamFrameImage(
 				fgCtx,
-				webcamFrame as unknown as CanvasImageSource,
+				webcamImage,
 				{
 					x: sourceCropX,
 					y: sourceCropY,
@@ -1079,12 +1255,13 @@ export class FrameRenderer {
 					height: sourceCropHeight,
 				},
 				{
-					x: drawRect.x,
-					y: drawRect.y,
-					width: drawRect.width,
-					height: drawRect.height,
+					x: imageRect.x,
+					y: imageRect.y,
+					width: imageRect.width,
+					height: imageRect.height,
 				},
 				this.config.webcamMirrored,
+				buildWebcamFilterString(this.config.webcamColorGrading),
 			);
 			fgCtx.restore();
 		}
@@ -1098,6 +1275,11 @@ export class FrameRenderer {
 	}
 
 	destroy(): void {
+		this.webcamCutoutSegmenter?.close();
+		this.webcamCutoutSegmenter = null;
+		this.webcamCutoutMask = null;
+		this.webcamCutoutFrameCanvas = null;
+		this.webcamCutoutMaskCanvas = null;
 		if (this.videoSprite) {
 			this.videoSprite.destroy();
 			this.videoSprite = null;

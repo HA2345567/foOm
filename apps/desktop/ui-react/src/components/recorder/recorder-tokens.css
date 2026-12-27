@@ -1,0 +1,36 @@
+:root {
+  --toolbar-background: #151515;
+  --toolbar-surface: #1b1b1b;
+  --toolbar-border: #363636;
+
+  --control-background: #202020;
+  --control-hover: #292929;
+  --control-active: #303030;
+  --control-border: #2a2a2a;
+
+  --segmented-background: #111111;
+  --segmented-active: #2b2b2b;
+
+  --text-primary: #f5f5f5;
+  --text-secondary: #a3a3a3;
+  --text-muted: #737373;
+  --icon-disabled: #626262;
+
+  --separator: rgba(255, 255, 255, 0.07);
+
+  --record-background: #f5f5f5;
+  --record-hover: #ffffff;
+  --record-accent: #ef4444;
+
+  --toolbar-height: 60px;
+  --toolbar-radius: 30px;
+  --toolbar-padding: 8px;
+
+  --control-height: 40px;
+  --control-radius: 12px;
+  --icon-size: 18px;
+  --icon-stroke: 1.6px;
+
+  --transition-fast: 120ms;
+  --transition-normal: 180ms;
+}

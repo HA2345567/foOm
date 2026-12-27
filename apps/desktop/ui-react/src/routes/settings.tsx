@@ -24,7 +24,7 @@ import {
   HelpCircle,
   Check,
   SlidersHorizontal,
-} from "lucide-react";
+} from "@/components/icons/MacIcons";
 import {
   DEFAULT_SHORTCUTS,
   FIXED_SHORTCUTS,
@@ -59,6 +59,11 @@ function SettingsRoute() {
   const [defaultWebcam, setDefaultWebcam] = useState(false);
   const [defaultCursorMode, setDefaultCursorMode] = useState("editable-overlay");
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [mcpStatus, setMcpStatus] = useState<{ enabled: boolean; endpoint: string | null }>({
+    enabled: false,
+    endpoint: null,
+  });
+  const [mcpBusy, setMcpBusy] = useState(false);
 
   useEffect(() => {
     // Load General settings from localStorage
@@ -72,6 +77,12 @@ function SettingsRoute() {
     } catch (e) {
       console.error("Failed to load general settings", e);
       setSaveError("Saved preferences could not be loaded. Your recording defaults are shown below.");
+    }
+    if ("__TAURI_INTERNALS__" in window) {
+      void import("@tauri-apps/api/core")
+        .then(({ invoke }) => invoke<{ enabled: boolean; endpoint: string | null }>("get_mcp_server_status"))
+        .then((status) => setMcpStatus(status))
+        .catch(() => {});
     }
   }, []);
 
@@ -476,6 +487,51 @@ function SettingsRoute() {
                       <SelectItem value="system">System (Standard Capture)</SelectItem>
                     </SelectContent>
                   </Select>
+                </div>
+
+                {/* Local MCP Server (Opt-in) */}
+                <div className="flex items-center justify-between pt-6 border-t border-white/5">
+                  <div className="space-y-1 pr-4">
+                    <div className="text-sm font-semibold text-white">Local MCP Server (Opt-in)</div>
+                    <p className="text-xs text-zinc-400">
+                      Expose validated local project and recording tools over loopback-only HTTP
+                      (127.0.0.1). Off by default.
+                    </p>
+                    {mcpStatus.enabled && mcpStatus.endpoint && (
+                      <p className="text-[11px] font-mono text-emerald-400">
+                        Listening at {mcpStatus.endpoint}
+                      </p>
+                    )}
+                  </div>
+                  <Switch
+                    aria-label="Enable local MCP server"
+                    disabled={mcpBusy}
+                    checked={mcpStatus.enabled}
+                    onCheckedChange={async (checked) => {
+                      if (!("__TAURI_INTERNALS__" in window)) {
+                        toast.info("Local MCP server is available in the desktop app.");
+                        return;
+                      }
+                      setMcpBusy(true);
+                      try {
+                        const { invoke } = await import("@tauri-apps/api/core");
+                        const next = await invoke<{ enabled: boolean; endpoint: string | null }>(
+                          "set_mcp_server_enabled",
+                          { enabled: checked },
+                        );
+                        setMcpStatus(next);
+                        toast.success(
+                          next.enabled
+                            ? `Local MCP server enabled (${next.endpoint ?? "127.0.0.1"})`
+                            : "Local MCP server stopped",
+                        );
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setMcpBusy(false);
+                      }
+                    }}
+                  />
                 </div>
               </div>
             </div>

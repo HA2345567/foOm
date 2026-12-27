@@ -156,11 +156,11 @@ describe("LaunchWindow controls", () => {
   it("keeps switching edges when saving the previous placement never responds", async () => {
     mocks.nativePersistPlacement.mockImplementation(() => new Promise(() => {}));
     renderToolbar();
-    fireEvent.click(screen.getByRole("button", { name: "Choose toolbar position" }));
+    fireEvent.click(screen.getByRole("button", { name: "Recorder settings" }));
     fireEvent.click(screen.getByTestId("launch-tray-position-left"));
     await waitFor(() => expect(mocks.nativePersistPlacement).toHaveBeenCalled());
 
-    fireEvent.click(screen.getByRole("button", { name: "Choose toolbar position" }));
+    fireEvent.click(screen.getByRole("button", { name: "Recorder settings" }));
     fireEvent.click(screen.getByTestId("launch-tray-position-top"));
     await waitFor(() => {
       expect(mocks.nativeSetHudSize.mock.calls.some((args) => args[2] === "top")).toBe(true);
@@ -172,7 +172,7 @@ describe("LaunchWindow controls", () => {
     renderToolbar();
 
     for (const position of ["top", "left", "right", "bottom"] as const) {
-      fireEvent.click(screen.getByRole("button", { name: "Choose toolbar position" }));
+      fireEvent.click(screen.getByRole("button", { name: "Recorder settings" }));
       fireEvent.click(screen.getByTestId(`launch-tray-position-${position}`));
       await waitFor(() => {
         expect(mocks.nativeSetHudSize.mock.calls.some((args) => args[2] === position)).toBe(true);
@@ -211,8 +211,19 @@ describe("LaunchWindow controls", () => {
     expect(recorder.toggleRecording).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByTestId("launch-source-selector-button"));
     await waitFor(() => expect(mocks.nativeOpenSourceSelector).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole("button", { name: "Open editor" }));
+    fireEvent.click(screen.getByRole("button", { name: "Recorder settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Studio Editor" }));
     expect(mocks.nativeSwitchToEditor).toHaveBeenCalledOnce();
+  });
+
+  it("opens one complete source picker instead of locking to a toolbar mode", async () => {
+    localStorage.setItem("foom-source-selector-mode", "region");
+    renderToolbar();
+    const sourceButton = await screen.findByTestId("launch-source-selector-button");
+    expect(sourceButton).toHaveAccessibleName("Choose capture source, Display 1");
+    fireEvent.click(sourceButton);
+    await waitFor(() => expect(mocks.nativeOpenSourceSelector).toHaveBeenCalledOnce());
+    expect(localStorage.getItem("foom-source-selector-mode")).toBeNull();
   });
 
   it("wires the audio, microphone, webcam and cursor setup toggles while idle", async () => {
@@ -223,7 +234,8 @@ describe("LaunchWindow controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "audio.enableSystemAudio" }));
     fireEvent.click(screen.getByRole("button", { name: "audio.enableMicrophone" }));
     fireEvent.click(screen.getByRole("button", { name: "webcam.enableWebcam" }));
-    fireEvent.click(await screen.findByRole("button", { name: "cursor.useEditableCursor" }));
+    fireEvent.click(screen.getByRole("button", { name: "Recorder settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Editable designer cursor/ }));
 
     expect(recorder.setSystemAudioEnabled).toHaveBeenCalledWith(true);
     expect(recorder.setMicrophoneEnabled).toHaveBeenCalledWith(true);
@@ -248,7 +260,8 @@ describe("LaunchWindow controls", () => {
   it("hides the HUD while idle and closes immediately while idle", () => {
     renderToolbar();
 
-    fireEvent.click(screen.getByRole("button", { name: "tooltips.hideHUD" }));
+    fireEvent.click(screen.getByRole("button", { name: "Recorder settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide recording controls" }));
     expect(mocks.nativeHideHud).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "tooltips.closeApp" }));
     expect(mocks.nativeCloseHud).toHaveBeenCalledOnce();
@@ -259,11 +272,8 @@ describe("LaunchWindow controls", () => {
     mocks.recorder = recorder;
     const { rerender } = renderToolbar();
 
-    expect(
-      screen.getByRole("button", {
-        name: "Hide recording controls (unavailable while recording)",
-      }),
-    ).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Recorder settings" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Hide recording controls" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("launch-system-audio-button")).not.toBeInTheDocument();
     expect(screen.queryByTestId("launch-microphone-button")).not.toBeInTheDocument();
     expect(screen.queryByTestId("launch-cursor-mode-button")).not.toBeInTheDocument();

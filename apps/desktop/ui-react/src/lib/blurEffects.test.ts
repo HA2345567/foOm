@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { applyMosaicToImageData, getBlurOverlayColor, normalizeBlurColor } from "./blurEffects";
+import {
+  applyMosaicToImageData,
+  applyPixelateToImageData,
+  getBlurOverlayColor,
+  normalizeBlurColor,
+  normalizeBlurType,
+} from "./blurEffects";
 
 function createTestImageData(width: number, height: number) {
   const data = new Uint8ClampedArray(width * height * 4);
@@ -76,5 +82,29 @@ describe("blur color helpers", () => {
         blockSize: 12,
       }),
     ).toBe("rgba(0, 0, 0, 0.72)");
+  });
+
+  it("supports pixelate, blur, and solid mask variants", () => {
+    expect(normalizeBlurType("pixelate")).toBe("pixelate");
+    expect(normalizeBlurType("solid")).toBe("solid");
+    expect(normalizeBlurType("blur")).toBe("blur");
+    expect(normalizeBlurType("unknown")).toBe("mosaic");
+
+    expect(
+      getBlurOverlayColor({
+        type: "solid",
+        shape: "rectangle",
+        color: "black",
+        intensity: 12,
+        blockSize: 12,
+      }),
+    ).toBe("#0d0d0d");
+
+    const imageData = createTestImageData(4, 4);
+    applyPixelateToImageData(imageData, 2);
+    const p00 = Array.from(imageData.data.slice(0, 4));
+    const p11Offset = (1 * 4 + 1) * 4;
+    const p11 = Array.from(imageData.data.slice(p11Offset, p11Offset + 4));
+    expect(p00).toEqual(p11);
   });
 });

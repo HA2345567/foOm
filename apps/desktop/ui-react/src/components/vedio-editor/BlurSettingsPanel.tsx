@@ -1,4 +1,4 @@
-import { Trash2, X } from "lucide-react";
+import { Trash2, X } from "@/components/icons/MacIcons";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { useScopedT } from "@/contexts/I18nContext";
@@ -9,6 +9,7 @@ import {
   type BlurColor,
   type BlurData,
   type BlurShape,
+  type BlurType,
   DEFAULT_BLUR_BLOCK_SIZE,
   DEFAULT_BLUR_DATA,
   MAX_BLUR_BLOCK_SIZE,
@@ -32,8 +33,14 @@ export function BlurSettingsPanel({
 }: BlurSettingsPanelProps) {
   const t = useScopedT("settings");
 
+  const blurTypeOptions: Array<{ value: BlurType; label: string }> = [
+    { value: "mosaic", label: "Mosaic" },
+    { value: "pixelate", label: "Pixelate" },
+    { value: "blur", label: "Blur" },
+    { value: "solid", label: "Solid" },
+  ];
+  const activeBlurType: BlurType = blurRegion.blurData?.type ?? DEFAULT_BLUR_DATA.type;
   const blurShapeOptions: Array<{ value: BlurShape; labelKey: string }> = [
-    { value: "rectangle", labelKey: "blurShapeRectangle" },
     { value: "oval", labelKey: "blurShapeOval" },
   ];
   const blurColorOptions: Array<{ value: BlurColor; labelKey: string }> = [
@@ -66,6 +73,34 @@ export function BlurSettingsPanel({
           )}
         </div>
 
+        <div className="mb-3 grid grid-cols-4 gap-1.5">
+          {blurTypeOptions.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => {
+                const nextBlurData: BlurData = {
+                  ...DEFAULT_BLUR_DATA,
+                  ...blurRegion.blurData,
+                  type: opt.value,
+                };
+                onBlurDataChange(nextBlurData);
+                requestAnimationFrame(() => {
+                  onBlurDataCommit?.();
+                });
+              }}
+              className={cn(
+                "h-8 rounded-lg border text-[11px] font-medium transition-all",
+                activeBlurType === opt.value
+                  ? "border-[#d4d4d8] bg-white/[0.12] text-white"
+                  : "border-white/10 bg-white/[0.03] text-slate-400 hover:bg-white/[0.07] hover:text-slate-200",
+              )}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
         <div className="grid grid-cols-2 gap-2">
           {blurShapeOptions.map((shape) => {
             const activeShape = blurRegion.blurData?.shape || DEFAULT_BLUR_DATA.shape;
@@ -77,7 +112,7 @@ export function BlurSettingsPanel({
                   const nextBlurData: BlurData = {
                     ...DEFAULT_BLUR_DATA,
                     ...blurRegion.blurData,
-                    type: "mosaic",
+                    type: activeBlurType,
                     shape: shape.value,
                   };
                   onBlurDataChange(nextBlurData);
@@ -120,7 +155,35 @@ export function BlurSettingsPanel({
           <label className="text-xs font-medium text-slate-300 mb-2 block">
             {t("annotation.blurColor")}
           </label>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="mb-3 grid grid-cols-4 gap-1.5">
+          {blurTypeOptions.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => {
+                const nextBlurData: BlurData = {
+                  ...DEFAULT_BLUR_DATA,
+                  ...blurRegion.blurData,
+                  type: opt.value,
+                };
+                onBlurDataChange(nextBlurData);
+                requestAnimationFrame(() => {
+                  onBlurDataCommit?.();
+                });
+              }}
+              className={cn(
+                "h-8 rounded-lg border text-[11px] font-medium transition-all",
+                activeBlurType === opt.value
+                  ? "border-[#d4d4d8] bg-white/[0.12] text-white"
+                  : "border-white/10 bg-white/[0.03] text-slate-400 hover:bg-white/[0.07] hover:text-slate-200",
+              )}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
             {blurColorOptions.map((option) => {
               const activeColor = blurRegion.blurData?.color ?? DEFAULT_BLUR_DATA.color;
               const isActive = activeColor === option.value;

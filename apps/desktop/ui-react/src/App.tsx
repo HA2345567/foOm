@@ -1,12 +1,20 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { LaunchWindow } from "./components/launch/LaunchWindow";
-import { SourceSelector } from "./components/launch/SourceSelector";
 import { Toaster } from "./components/ui/sonner";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { ShortcutsProvider } from "./contexts/ShortcutsContext";
 import { loadAllCustomFonts } from "./lib/customFonts";
-import { StudioHome } from "./components/StudioHome";
 
+const LaunchWindow = lazy(() =>
+  import("./components/launch/LaunchWindow").then((m) => ({ default: m.LaunchWindow })),
+);
+const SourceSelector = lazy(() =>
+  import("./components/launch/SourceSelector").then((m) => ({ default: m.SourceSelector })),
+);
+const RecordingCountdownOverlay = lazy(() =>
+  import("./components/launch/RecordingCountdownOverlay").then((m) => ({
+    default: m.RecordingCountdownOverlay,
+  })),
+);
 const VideoEditor = lazy(() => import("./components/vedio-editor/VideoEditor"));
 const ShortcutsConfigDialog = lazy(() =>
   import("./components/vedio-editor/ShortcutsConfigDialog").then((module) => ({
@@ -25,7 +33,7 @@ export default function App() {
       setWindowType(type);
     }
 
-    if (type === "hud-overlay" || type === "source-selector") {
+    if (type === "hud-overlay" || type === "source-selector" || type === "countdown-overlay") {
       document.body.style.background = "transparent";
       document.documentElement.style.background = "transparent";
       document.getElementById("root")?.style.setProperty("background", "transparent");
@@ -33,7 +41,7 @@ export default function App() {
 
     // HUD is a fixed-size BrowserWindow; pin the document shell and hide overflow
     // so the renderer can't introduce scrollbars (see issue #305).
-    if (type === "hud-overlay") {
+    if (type === "hud-overlay" || type === "countdown-overlay") {
       document.documentElement.style.height = "100%";
       document.documentElement.style.overflow = "hidden";
       document.body.style.height = "100%";
@@ -56,9 +64,23 @@ export default function App() {
   const content = (() => {
     switch (windowType) {
       case "hud-overlay":
-        return <LaunchWindow />;
+        return (
+          <Suspense fallback={null}>
+            <LaunchWindow />
+          </Suspense>
+        );
       case "source-selector":
-        return <SourceSelector />;
+        return (
+          <Suspense fallback={null}>
+            <SourceSelector />
+          </Suspense>
+        );
+      case "countdown-overlay":
+        return (
+          <Suspense fallback={null}>
+            <RecordingCountdownOverlay />
+          </Suspense>
+        );
       case "editor":
         return (
           <ShortcutsProvider>
@@ -69,7 +91,11 @@ export default function App() {
           </ShortcutsProvider>
         );
       default:
-        return <StudioHome />;
+        return (
+          <Suspense fallback={null}>
+            <LaunchWindow />
+          </Suspense>
+        );
     }
   })();
 

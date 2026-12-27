@@ -1,6 +1,6 @@
 import type { Span } from "dnd-timeline";
 import { useItem } from "dnd-timeline";
-import { Gauge, MessageSquare, MousePointer2, Scissors, ZoomIn } from "lucide-react";
+import { Gauge, MessageSquare, MousePointer2, Scissors, ZoomIn } from "@/components/icons/MacIcons";
 import { useMemo } from "react";
 import { useScopedT } from "@/contexts/I18nContext";
 import { cn } from "@/lib/utils";
@@ -72,7 +72,7 @@ export default function Item({
         ? glassStyles.glassAmber
         : glassStyles.glassYellow;
 
-  const endCapColor = isZoom ? "#21916A" : isTrim ? "#ef4444" : isSpeed ? "#d97706" : "#B4A046";
+  const endCapColor = isTrim ? "var(--color-error)" : isSpeed ? "var(--color-primary-300)" : "var(--color-primary-100)";
 
   const timeLabel = useMemo(
     () => `${formatMs(span.start)} – ${formatMs(span.end)}`,
@@ -91,7 +91,19 @@ export default function Item({
       style={safeItemStyle}
       {...listeners}
       {...attributes}
+      aria-pressed={isSelected}
       onPointerDownCapture={() => onSelect?.()}
+      onClick={(event) => {
+        event.stopPropagation();
+        onSelect?.();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.stopPropagation();
+          onSelect?.();
+        }
+      }}
       className="group"
     >
       <div style={{ ...itemContentStyle, minWidth: 24 }}>
@@ -102,10 +114,6 @@ export default function Item({
             isSelected && glassStyles.selected,
           )}
           style={{ height: 30, color: "#fff", minWidth: 24 }}
-          onClick={(event) => {
-            event.stopPropagation();
-            onSelect?.();
-          }}
         >
           <div
             className={cn(glassStyles.zoomEndCap, glassStyles.left)}

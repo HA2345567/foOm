@@ -1,4 +1,5 @@
 mod atomic_file;
+mod mcp_server;
 
 use rust_core::platform::{
     CaptureBackend, CaptureFinishOptions, CaptureRequest, CaptureSession, CaptureSourceKind,
@@ -313,6 +314,35 @@ fn clamp_overlay_placement_to_monitor(
 }
 
 #[tauri::command]
+fn check_capture_storage() -> Result<(), String> {
+    let dir = rust_core::db::get_recordings_dir();
+    rust_core::storage::ensure_capture_space(&dir)
+}
+
+fn spawn_capture_storage_monitor(
+    app: tauri::AppHandle,
+    session_state: Arc<Mutex<Option<Box<dyn CaptureSession>>>>,
+) {
+    std::thread::spawn(move || {
+        let dir = rust_core::db::get_recordings_dir();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let active = session_state
+                .lock()
+                .map(|guard| guard.is_some())
+                .unwrap_or(false);
+            if !active {
+                break;
+            }
+            if let Err(message) = rust_core::storage::ensure_capture_space(&dir) {
+                let _ = app.emit("capture-low-storage", message);
+                break;
+            }
+        }
+    });
+}
+
+#[tauri::command]
 #[cfg(windows)]
 async fn start_recording(
     app: tauri::AppHandle,
@@ -371,6 +401,8 @@ async fn start_recording(
         }
     }
 
+    spawn_capture_storage_monitor(app.clone(), active.0.clone());
+
     Ok(recording_id)
 }
 
@@ -401,6 +433,32 @@ fn append_recording_sidecar_chunk(
     sequence: u64,
 ) -> Result<(), String> {
     capture::append_sidecar_chunk(kind, bytes, timestamp_ms, sequence)
+}
+
+#[tauri::command]
+fn append_recording_sidecar_chunk_binary(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let header = |name: &str| -> Result<&str, String> {
+            request.headers().get(name).and_then(|value| value.to_str().ok())
+                .ok_or_else(|| format!("Missing sidecar header: {name}"))
+        };
+        let kind = header("x-foom-sidecar-kind")?.to_string();
+        let timestamp_ms = header("x-foom-timestamp-ms")?.parse::<u64>()
+            .map_err(|_| "Invalid sidecar timestamp".to_string())?;
+        let sequence = header("x-foom-sequence")?.parse::<u64>()
+            .map_err(|_| "Invalid sidecar sequence".to_string())?;
+        let bytes = match request.body() {
+            tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+            _ => return Err("Sidecar chunks require a binary body".to_string()),
+        };
+        capture::append_sidecar_chunk(kind, bytes, timestamp_ms, sequence)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = request;
+        Err(CAPTURE_UNAVAILABLE.to_string())
+    }
 }
 
 #[tauri::command]
@@ -1150,6 +1208,90 @@ fn open_project_file_picker() -> Result<Option<ProjectFileResult>, String> {
     }))
 }
 
+#[cfg(windows)]
+fn validate_path_not_system_dir(path: &std::path::Path) -> Result<(), String> {
+    let normalized = path
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('/', "\\");
+    let stripped = normalized.strip_prefix("\\\\?\\").unwrap_or(&normalized);
+    for forbidden in [
+        "\\windows",
+        "\\program files",
+        "\\program files (x86)",
+        "\\programdata\\microsoft",
+    ] {
+        if stripped.len() >= 2 && stripped.as_bytes()[1] == b':' {
+            let without_drive = &stripped[2..];
+            if without_drive == forbidden || without_drive.starts_with(&format!("{forbidden}\\")) {
+                return Err("Access to system directories is not permitted.".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn validate_path_not_system_dir(path: &std::path::Path) -> Result<(), String> {
+    let normalized = path.to_string_lossy();
+    for forbidden in ["/etc", "/usr", "/bin", "/sbin", "/system", "/library"] {
+        if normalized == forbidden || normalized.starts_with(&format!("{forbidden}/")) {
+            return Err("Access to system directories is not permitted.".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Validates caller-supplied file paths at the Tauri IPC boundary: requires an
+/// absolute path without `..` traversal, UNC network shares, or OS system dirs.
+fn validate_user_file_path(raw_path: &str, must_exist: bool) -> Result<std::path::PathBuf, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("File path must not be empty.".to_string());
+    }
+    let candidate = std::path::Path::new(trimmed);
+    if !candidate.is_absolute() {
+        return Err("File path must be absolute.".to_string());
+    }
+    for component in candidate.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                return Err("Path traversal ('..') is not permitted.".to_string());
+            }
+            std::path::Component::Prefix(prefix) => match prefix.kind() {
+                std::path::Prefix::UNC(_, _) | std::path::Prefix::VerbatimUNC(_, _) => {
+                    return Err("Network UNC paths are not permitted.".to_string());
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    validate_path_not_system_dir(candidate)?;
+
+    if must_exist {
+        let canonical = std::fs::canonicalize(candidate)
+            .map_err(|e| format!("Failed to resolve file path: {e}"))?;
+        validate_path_not_system_dir(&canonical)?;
+        return Ok(canonical);
+    }
+
+    // For writes, canonicalize the nearest existing ancestor to prevent symlink escapes.
+    let mut ancestor = candidate.to_path_buf();
+    while !ancestor.exists() {
+        if !ancestor.pop() {
+            break;
+        }
+    }
+    if ancestor.exists() {
+        let canonical_ancestor = std::fs::canonicalize(&ancestor)
+            .map_err(|e| format!("Failed to resolve destination folder: {e}"))?;
+        validate_path_not_system_dir(&canonical_ancestor)?;
+    }
+
+    Ok(candidate.to_path_buf())
+}
+
 #[tauri::command]
 fn save_project_file(
     project_data: serde_json::Value,
@@ -1161,7 +1303,7 @@ fn save_project_file(
         .filter(|path| !path.trim().is_empty())
         .filter(|path| !path.starts_with("local-storage://"))
     {
-        std::path::PathBuf::from(existing_path)
+        validate_user_file_path(existing_path, false)?
     } else {
         let default_name = suggested_name
             .filter(|name| !name.trim().is_empty())
@@ -1223,7 +1365,7 @@ fn pick_export_save_path(
 
 #[tauri::command]
 fn write_binary_file(path: String, bytes: Vec<u8>) -> Result<String, String> {
-    let target_path = std::path::PathBuf::from(&path);
+    let target_path = validate_user_file_path(&path, false)?;
     let parent = target_path
         .parent()
         .ok_or_else(|| "Export destination is invalid.".to_string())?;
@@ -1237,7 +1379,8 @@ fn write_binary_file(path: String, bytes: Vec<u8>) -> Result<String, String> {
 
 #[tauri::command]
 fn read_binary_file(path: String) -> Result<Vec<u8>, String> {
-    std::fs::read(path).map_err(|e| format!("Failed to read file: {}", e))
+    let target_path = validate_user_file_path(&path, true)?;
+    std::fs::read(target_path).map_err(|e| format!("Failed to read file: {}", e))
 }
 
 #[tauri::command]
@@ -1697,6 +1840,7 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .manage(ActiveCaptureSession::default())
+        .manage(mcp_server::LocalMcpServerState::default())
         .setup(|app| {
             db::init_db();
             #[cfg(windows)]
@@ -1762,6 +1906,7 @@ pub fn run() {
             list_capture_sources,
             get_capture_capabilities,
             append_recording_sidecar_chunk,
+            append_recording_sidecar_chunk_binary,
             discard_recording_sidecar,
             pause_recording,
             resume_recording,
@@ -1796,12 +1941,18 @@ pub fn run() {
             read_binary_file,
             reveal_in_folder,
             recording_shortcuts::set_global_recording_shortcut,
+            mcp_server::get_mcp_server_status,
+            mcp_server::set_mcp_server_enabled,
+            check_capture_storage,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application");
 
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::Exit) {
+            app_handle
+                .state::<mcp_server::LocalMcpServerState>()
+                .shutdown();
             #[cfg(windows)]
             app_handle
                 .state::<recording_shortcuts::GlobalRecordingShortcutService>()
@@ -1860,5 +2011,48 @@ mod overlay_placement_tests {
             clamp_overlay_placement_to_monitor(placement(100, 200, 0, 0), 0, 0, 1920, 1080, 1.5);
 
         assert_eq!((result.width, result.height), (120, 96));
+    }
+}
+
+#[cfg(test)]
+mod path_validation_tests {
+    use super::validate_user_file_path;
+
+    #[test]
+    fn rejects_empty_and_relative_paths() {
+        assert!(validate_user_file_path("", false).is_err());
+        assert!(validate_user_file_path("   ", false).is_err());
+        assert!(validate_user_file_path("relative/file.mp4", false).is_err());
+    }
+
+    #[test]
+    fn rejects_parent_traversal_and_unc_paths() {
+        let temp_traversal = format!("{}\\..\\secret.mp4", std::env::temp_dir().display());
+        assert!(validate_user_file_path(&temp_traversal, false).is_err());
+        #[cfg(windows)]
+        assert!(validate_user_file_path("\\\\evil-server\\share\\payload.exe", false).is_err());
+    }
+
+    #[test]
+    fn rejects_system_directories() {
+        #[cfg(windows)]
+        {
+            assert!(validate_user_file_path("C:\\Windows\\System32\\cmd.exe", false).is_err());
+            assert!(validate_user_file_path("C:\\Program Files\\test.bin", false).is_err());
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(validate_user_file_path("/etc/passwd", false).is_err());
+        }
+    }
+
+    #[test]
+    fn allows_valid_temp_write_and_existing_read() {
+        let dir = std::env::temp_dir();
+        let file = dir.join(format!("foom-path-test-{}.bin", std::process::id()));
+        assert!(validate_user_file_path(&file.to_string_lossy(), false).is_ok());
+        std::fs::write(&file, b"ok").unwrap();
+        assert!(validate_user_file_path(&file.to_string_lossy(), true).is_ok());
+        let _ = std::fs::remove_file(file);
     }
 }

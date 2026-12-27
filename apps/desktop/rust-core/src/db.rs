@@ -93,7 +93,7 @@ pub fn init_db() {
     }
 }
 
-pub(crate) fn get_recordings_dir() -> PathBuf {
+pub fn get_recordings_dir() -> PathBuf {
     let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
     let home = std::env::var_os("HOME")
         .or_else(|| user_profile.clone().map(|path| path.into_os_string()))

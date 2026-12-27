@@ -1,5 +1,44 @@
 import { BlurFilter, Container } from "pixi.js";
 import { MotionBlurFilter } from "pixi-filters/motion-blur";
+import type { ZoomEasingCurve, ZoomRegion } from "../types";
+import { samplePlannedCamera } from "@/lib/motion/camera";
+
+export function resolveCursorFollowFocus({
+	baseFocus,
+	cursorNormalized,
+	zoomProgress,
+	followStrength = 0.35,
+}: {
+	baseFocus: { cx: number; cy: number };
+	cursorNormalized?: { cx: number; cy: number } | null;
+	zoomProgress: number;
+	followStrength?: number;
+}): { cx: number; cy: number } {
+	if (!cursorNormalized || zoomProgress <= 0 || followStrength <= 0) {
+		return baseFocus;
+	}
+	const blend = Math.min(1, Math.max(0, zoomProgress * followStrength));
+	const clampAxis = (v: number) => Math.min(0.9, Math.max(0.1, v));
+	return {
+		cx: clampAxis(baseFocus.cx + (cursorNormalized.cx - baseFocus.cx) * blend),
+		cy: clampAxis(baseFocus.cy + (cursorNormalized.cy - baseFocus.cy) * blend),
+	};
+}
+
+export function applyZoomEasingCurve(t: number, curve: ZoomEasingCurve = "smooth"): number {
+	const c = Math.min(1, Math.max(0, t));
+	switch (curve) {
+		case "linear":
+			return c;
+		case "snappy":
+			return 1 - Math.pow(1 - c, 3);
+		case "ease-in-out":
+			return c < 0.5 ? 2 * c * c : 1 - Math.pow(-2 * c + 2, 2) / 2;
+		case "smooth":
+		default:
+			return c * c * (3 - 2 * c);
+	}
+}
 
 const PEAK_VELOCITY_PPS = 1400;
 const MAX_BLUR_PX = 14;
@@ -35,6 +74,7 @@ interface TransformParams {
 	blurFilter: BlurFilter | null;
 	motionBlurFilter?: MotionBlurFilter | null;
 	stageSize: { width: number; height: number };
+	viewport?: { x: number; y: number; width: number; height: number };
 	baseMask: { x: number; y: number; width: number; height: number };
 	zoomScale: number;
 	zoomProgress?: number;
@@ -57,6 +97,7 @@ interface AppliedTransform {
 
 interface FocusFromTransformGeometry {
 	stageSize: { width: number; height: number };
+	viewport?: { x: number; y: number; width: number; height: number };
 	baseMask: { x: number; y: number; width: number; height: number };
 	zoomScale: number;
 	x: number;
@@ -65,20 +106,24 @@ interface FocusFromTransformGeometry {
 
 interface ZoomTransformGeometry {
 	stageSize: { width: number; height: number };
+	viewport?: { x: number; y: number; width: number; height: number };
 	baseMask: { x: number; y: number; width: number; height: number };
 	zoomScale: number;
 	zoomProgress?: number;
 	focusX: number;
 	focusY: number;
+	easingCurve?: ZoomEasingCurve;
 }
 
 export function computeZoomTransform({
 	stageSize,
+	viewport,
 	baseMask,
 	zoomScale,
 	zoomProgress = 1,
 	focusX,
 	focusY,
+	easingCurve,
 }: ZoomTransformGeometry): AppliedTransform {
 	if (
 		stageSize.width <= 0 ||
@@ -89,12 +134,13 @@ export function computeZoomTransform({
 		return { scale: 1, x: 0, y: 0 };
 	}
 
-	const progress = Math.min(1, Math.max(0, zoomProgress));
+	const rawProgress = Math.min(1, Math.max(0, zoomProgress));
+	const progress = easingCurve ? applyZoomEasingCurve(rawProgress, easingCurve) : rawProgress;
 	// Focus coords are stage-normalized (0-1 of full canvas), so map directly to stage pixels, not via baseMask.
 	const focusStagePxX = focusX * stageSize.width;
 	const focusStagePxY = focusY * stageSize.height;
-	const stageCenterX = stageSize.width / 2;
-	const stageCenterY = stageSize.height / 2;
+	const stageCenterX = viewport ? viewport.x + viewport.width / 2 : stageSize.width / 2;
+	const stageCenterY = viewport ? viewport.y + viewport.height / 2 : stageSize.height / 2;
 	const scale = 1 + (zoomScale - 1) * progress;
 	const finalX = stageCenterX - focusStagePxX * zoomScale;
 	const finalY = stageCenterY - focusStagePxY * zoomScale;
@@ -106,8 +152,29 @@ export function computeZoomTransform({
 	};
 }
 
+export function plannedZoomTransform(
+	regions: readonly ZoomRegion[], timeMs: number, activeRegion: ZoomRegion | null,
+	geometry: Pick<ZoomTransformGeometry, "stageSize" | "baseMask">,
+	crop: { x: number; y: number; width: number; height: number },
+) {
+	const pose = samplePlannedCamera(regions, timeMs, activeRegion);
+	if (!pose) return null;
+	const { x, y, width, height } = geometry.baseMask;
+	const half = 0.5 / pose.scale;
+	const cx = Math.max(half, Math.min(1 - half, (pose.cx - crop.x) / crop.width));
+	const cy = Math.max(half, Math.min(1 - half, (pose.cy - crop.y) / crop.height));
+	return computeZoomTransform({
+		...geometry,
+		zoomScale: pose.scale,
+		focusX: (x + cx * width) / Math.max(1, geometry.stageSize.width),
+		focusY: (y + cy * height) / Math.max(1, geometry.stageSize.height),
+		viewport: geometry.baseMask,
+	});
+}
+
 export function computeFocusFromTransform({
 	stageSize,
+	viewport,
 	baseMask,
 	zoomScale,
 	x,
@@ -123,8 +190,8 @@ export function computeFocusFromTransform({
 		return { cx: 0.5, cy: 0.5 };
 	}
 
-	const stageCenterX = stageSize.width / 2;
-	const stageCenterY = stageSize.height / 2;
+	const stageCenterX = viewport ? viewport.x + viewport.width / 2 : stageSize.width / 2;
+	const stageCenterY = viewport ? viewport.y + viewport.height / 2 : stageSize.height / 2;
 	const focusStagePxX = (stageCenterX - x) / zoomScale;
 	const focusStagePxY = (stageCenterY - y) / zoomScale;
 
@@ -139,6 +206,7 @@ export function applyZoomTransform({
 	blurFilter,
 	motionBlurFilter,
 	stageSize,
+	viewport,
 	baseMask,
 	zoomScale,
 	zoomProgress = 1,
@@ -165,6 +233,7 @@ export function applyZoomTransform({
 		transformOverride ??
 		computeZoomTransform({
 			stageSize,
+			viewport,
 			baseMask,
 			zoomScale,
 			zoomProgress,

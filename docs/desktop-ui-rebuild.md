@@ -1,4 +1,25 @@
-# Desktop UI rebuild — 2026-11-03
+# Desktop UI rebuild
+
+## Current design — 2026-11-11
+
+- The desktop uses the supplied primary, secondary, accent and neutral scales, semantic intents, typography, spacing, radii and shadows in `apps/desktop/ui-react/src/design-tokens.css`.
+- Roboto is bundled locally with its SIL Open Font License; desktop typography does not require Google Fonts network requests.
+- The desktop welcome dashboard was removed at the user's request. The default route opens recording controls directly. The recorder's Open editor action retains access to video import and saved projects; Settings stays available from the editor.
+- The design applies to the recorder, capture picker, settings, editor, inspector, layout controls, timeline and dialogs. Project backgrounds and exported video styling remain independent of application chrome.
+- `apps/web` is outside this change. Installer output stays in the Cargo bundle directory instead of copying to the website downloads directory.
+- `scripts/verify-desktop-design.mjs` checks the recorder-first route, desktop sizes, local fonts, imported video playback, available inspector panels, export controls, settings sections and source picker. Screenshots and its JSON result are written to `target/desktop-design`.
+
+### Current verification
+
+- Desktop TypeScript check: passed.
+- Desktop tests: 41 files, 345 tests passed with one worker. The removed dashboard's three tests were removed with the feature. An initial parallel run hit worker startup timeouts under memory pressure; the complete single-worker rerun passed.
+- Production desktop UI build: passed. Existing bundle size and mixed static/dynamic import warnings remain.
+- Windows optimized release and NSIS installer: built successfully at `target/release/foOm.exe` and `target/release/bundle/nsis/foOom_0.2.0_x64-setup.exe`. The existing `STATIC_VCRUNTIME` deprecation warning remains. The installer was not run as part of this UI change.
+- ESLint for App and the changed timeline components: passed.
+- Production browser verification: passed, zero unhandled page errors. The default route renders recording controls and contains no welcome dashboard; Open editor → Import video → playback works. Available inspector panels, Export, General/Keyboard Shortcuts/About settings and capture picker open. Recorder layouts fit 900, 1440 and 1920px viewports. Local Roboto loads, and the HUD document stays transparent.
+- Hardware capture, actual video encoding, native installer installation/upgrade/uninstall and long recording performance are not established by this UI verification.
+
+## Historical rebuild — 2026-11-03
 
 The supplied reference and black/dark-gray preference replace the earlier green palette.
 

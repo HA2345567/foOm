@@ -4,6 +4,29 @@ import { BackgroundLoadError } from "../wallpaper";
 import type { ExportProgress } from "./types";
 import { VideoExporter } from "./videoExporter";
 
+async function inspectPlayableVideo(url: string) {
+	const video = document.createElement("video");
+	video.muted = true;
+	video.preload = "auto";
+	try {
+		await new Promise<void>((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error("Video decode timed out")), 15_000);
+			video.onloadeddata = () => { clearTimeout(timer); resolve(); };
+			video.onerror = () => { clearTimeout(timer); reject(new Error(video.error?.message || "Video cannot be decoded")); };
+			video.src = url;
+			video.load();
+		});
+		const metadata = { width: video.videoWidth, height: video.videoHeight, duration: video.duration };
+		await video.play();
+		expect(video.paused).toBe(false);
+		return metadata;
+	} finally {
+		video.pause();
+		video.removeAttribute("src");
+		video.load();
+	}
+}
+
 describe("VideoExporter (real browser)", () => {
 	it("exports a valid MP4 blob from a real video", async () => {
 		const progressEvents: ExportProgress[] = [];
@@ -43,6 +66,17 @@ describe("VideoExporter (real browser)", () => {
 		expect(ftyp).toBe("ftyp");
 
 		expect(result.blob!.size).toBeGreaterThan(1024);
+		const outputUrl = URL.createObjectURL(result.blob!);
+		try {
+			const source = await inspectPlayableVideo(sampleVideoUrl);
+			const output = await inspectPlayableVideo(outputUrl);
+			expect(output.width).toBe(320);
+			expect(output.height).toBe(180);
+			expect(output.duration).toBeGreaterThan(0);
+			expect(Math.abs(output.duration - source.duration)).toBeLessThan(2 / 15);
+		} finally {
+			URL.revokeObjectURL(outputUrl);
+		}
 
 		expect(progressEvents.length).toBeGreaterThan(0);
 

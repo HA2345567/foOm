@@ -6,6 +6,7 @@ export interface RenderRect {
 }
 
 export interface StyledRenderRect extends RenderRect {
+  fit?: "contain" | "cover";
   borderRadius: number;
   maskShape?: import("@/components/video-editor/types").WebcamMaskShape;
 }
@@ -16,6 +17,9 @@ export interface Size {
 }
 
 export type WebcamLayoutPreset =
+  | "camera-only"
+  | "camera-cutout"
+  | "split-screen"
   | "picture-in-picture"
   | "screen-left-webcam-right"
   | "webcam-left-screen-right"
@@ -75,6 +79,8 @@ export interface WebcamCompositeLayout {
   screenRect: RenderRect;
   webcamRect: StyledRenderRect | null;
   screenBorderRadius?: number;
+  screenVisible?: boolean;
+  webcamCutout?: boolean;
   /** When true, the video should be scaled to cover screenRect (cropping overflow). */
   screenCover?: boolean;
 }
@@ -89,6 +95,12 @@ function webcamSizeToFraction(percent: number): number {
 const MARGIN_FRACTION = 0.02;
 const MAX_BORDER_RADIUS = 24;
 const WEBCAM_LAYOUT_PRESET_MAP: Record<WebcamLayoutPreset, WebcamLayoutPresetDefinition> = {
+  "split-screen": {
+    label: "Split screen",
+    transform: { type: "split", gapFraction: 0, minGap: 0, screenUnits: 7, webcamUnits: 3, webcamPlacement: "right" },
+    borderRadius: { max: 0, min: 0, fraction: 0 },
+    shadow: null,
+  },
   "picture-in-picture": {
     label: "Picture in Picture",
     transform: {
@@ -223,6 +235,18 @@ const WEBCAM_LAYOUT_PRESET_MAP: Record<WebcamLayoutPreset, WebcamLayoutPresetDef
     },
     shadow: null,
   },
+  "camera-only": {
+    label: "Fullscreen Camera",
+    transform: { type: "overlay", marginFraction: 0, minMargin: 0, minSize: 0 },
+    borderRadius: { max: 0, min: 0, fraction: 0 },
+    shadow: null,
+  },
+  "camera-cutout": {
+    label: "Camera Cutout",
+    transform: { type: "overlay", marginFraction: 0, minMargin: 0, minSize: 0 },
+    borderRadius: { max: 0, min: 0, fraction: 0 },
+    shadow: null,
+  },
 };
 
 export const WEBCAM_LAYOUT_PRESETS = Object.entries(WEBCAM_LAYOUT_PRESET_MAP).map(
@@ -235,7 +259,7 @@ export const WEBCAM_LAYOUT_PRESETS = Object.entries(WEBCAM_LAYOUT_PRESET_MAP).ma
 export function getWebcamLayoutPresetDefinition(
   preset: WebcamLayoutPreset = "picture-in-picture",
 ): WebcamLayoutPresetDefinition {
-  return WEBCAM_LAYOUT_PRESET_MAP[preset];
+  return WEBCAM_LAYOUT_PRESET_MAP[preset] ?? WEBCAM_LAYOUT_PRESET_MAP["picture-in-picture"];
 }
 
 export function getWebcamLayoutCssBoxShadow(
@@ -290,6 +314,26 @@ export function computeCompositeLayout(params: {
     return null;
   }
 
+  if (layoutPreset === "camera-only") {
+    if (!webcamWidth || !webcamHeight || webcamWidth <= 0 || webcamHeight <= 0) {
+      return {
+        screenRect: centerRect({ canvasSize, size: screenSize, maxSize: maxContentSize }),
+        webcamRect: null,
+        screenVisible: true,
+      };
+    }
+    const width = canvasWidth;
+    const height = canvasHeight;
+    const x = 0;
+    const y = 0;
+    return {
+      screenRect: centerRect({ canvasSize, size: screenSize, maxSize: maxContentSize }),
+      webcamRect: { x, y, width, height, borderRadius: 0, maskShape: "rectangle" },
+      screenVisible: false,
+      webcamCutout: false,
+    };
+  }
+
   if (preset.transform.type === "stack") {
     if (!webcamWidth || !webcamHeight || webcamWidth <= 0 || webcamHeight <= 0) {
       if (layoutPreset === "vertical-stack") {
@@ -322,7 +366,8 @@ export function computeCompositeLayout(params: {
     const availableHeight = Math.max(1, contentHeight - gap);
     const webcamSlotHeight = Math.max(
       1,
-      Math.round((availableHeight * preset.transform.webcamUnits) / totalUnits),
+      Math.round(availableHeight * (params.webcamSizePreset !== undefined && layoutPreset !== "vertical-stack"
+        ? MAX_STAGE_FRACTION : preset.transform.webcamUnits / totalUnits)),
     );
     const screenSlotHeight = Math.max(1, availableHeight - webcamSlotHeight);
     const screenY =
@@ -337,6 +382,11 @@ export function computeCompositeLayout(params: {
       ),
     );
 
+    const webcamSlot = { x: contentX, y: webcamY, width: contentWidth, height: webcamSlotHeight };
+    const webcamFrame = layoutPreset === "vertical-stack" ? webcamSlot : centerRectInBounds({
+      bounds: webcamSlot, size: { width: webcamWidth, height: webcamHeight }, maxSize: webcamSlot,
+    });
+
     return {
       screenRect: {
         x: contentX,
@@ -346,12 +396,10 @@ export function computeCompositeLayout(params: {
       },
       screenBorderRadius: webcamBorderRadius,
       webcamRect: {
-        x: contentX,
-        y: webcamY,
-        width: contentWidth,
-        height: webcamSlotHeight,
+        ...webcamFrame,
         borderRadius: webcamBorderRadius,
         maskShape: "rectangle",
+        fit: "contain",
       },
       screenCover: false,
     };
@@ -371,15 +419,16 @@ export function computeCompositeLayout(params: {
     const contentHeight = Math.min(canvasHeight, Math.max(1, Math.round(maxContentSize.height)));
     const contentX = Math.max(0, Math.floor((canvasWidth - contentWidth) / 2));
     const contentY = Math.max(0, Math.floor((canvasHeight - contentHeight) / 2));
-    const gap = Math.max(
+    const gap = Math.min(Math.floor(contentWidth * 0.2), Math.max(
       preset.transform.minGap,
       Math.round(contentWidth * preset.transform.gapFraction),
-    );
+    ));
     const totalUnits = preset.transform.screenUnits + preset.transform.webcamUnits;
     const availableWidth = Math.max(1, contentWidth - gap);
     const screenSlotWidth = Math.max(
       1,
-      Math.round((availableWidth * preset.transform.screenUnits) / totalUnits),
+      Math.round(availableWidth * (params.webcamSizePreset !== undefined && layoutPreset !== "dual-frame"
+        ? 1 - MAX_STAGE_FRACTION : preset.transform.screenUnits / totalUnits)),
     );
     const webcamSlotWidth = Math.max(1, availableWidth - screenSlotWidth);
 
@@ -419,7 +468,7 @@ export function computeCompositeLayout(params: {
         borderRadius: webcamBorderRadius,
         maskShape: "rectangle",
       },
-      screenCover: false,
+      screenCover: layoutPreset === "split-screen",
     };
   }
 
@@ -486,6 +535,8 @@ export function computeCompositeLayout(params: {
     );
   }
 
+  const isCutout = layoutPreset === "camera-cutout";
+
   return {
     screenRect,
     webcamRect: {
@@ -493,9 +544,10 @@ export function computeCompositeLayout(params: {
       y: webcamY,
       width,
       height,
-      borderRadius,
-      maskShape: webcamMaskShape,
+      borderRadius: isCutout ? 0 : borderRadius,
+      maskShape: isCutout ? "rectangle" : webcamMaskShape,
     },
+    webcamCutout: isCutout,
   };
 }
 
@@ -540,5 +592,155 @@ function centerRectInBounds(params: { bounds: RenderRect; size: Size; maxSize: S
 }
 
 export function reactiveWebcamScale(scale: number): number {
-	return Math.max(0.72, 1 / Math.sqrt(Math.max(1, scale)));
+  return Math.max(0.72, 1 / Math.sqrt(Math.max(1, scale)));
+}
+
+/** These layouts keep the camera in a separate, stationary panel. */
+export function isPanelWebcamLayout(preset: WebcamLayoutPreset = "picture-in-picture"): boolean {
+  return getWebcamLayoutPresetDefinition(preset).transform.type !== "overlay";
+}
+
+export const CAMERA_LAYOUT_TRANSITION_MS = 280;
+
+export interface ActiveCameraLayoutConfig {
+  layoutPreset: WebcamLayoutPreset;
+  webcamMaskShape: import("@/components/video-editor/types").WebcamMaskShape;
+  webcamSizePreset: WebcamSizePreset;
+  webcamPosition: { cx: number; cy: number } | null;
+}
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function lerpNumber(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function lerpRect(a: RenderRect, b: RenderRect, t: number): RenderRect {
+  return {
+    x: lerpNumber(a.x, b.x, t),
+    y: lerpNumber(a.y, b.y, t),
+    width: lerpNumber(a.width, b.width, t),
+    height: lerpNumber(a.height, b.height, t),
+  };
+}
+
+/**
+ * Resolve the active camera layout preset/config at `timeMs` from timeline
+ * `cameraLayoutRegions`, smoothly interpolating geometry across region boundaries.
+ */
+export function resolveCameraLayoutAtTime(params: {
+  regions?: readonly import("@/components/video-editor/types").CameraLayoutRegion[];
+  timeMs: number;
+  fallback: ActiveCameraLayoutConfig;
+  canvasSize: Size;
+  maxContentSize?: Size;
+  screenSize: Size;
+  webcamSize?: Size | null;
+}): {
+  activeConfig: ActiveCameraLayoutConfig;
+  layout: WebcamCompositeLayout | null;
+} {
+  const { regions, timeMs, fallback, canvasSize, maxContentSize, screenSize, webcamSize } = params;
+  const sorted = regions?.length ? [...regions].sort((a, b) => a.startMs - b.startMs) : [];
+  const activeRegion = sorted.find((r) => timeMs >= r.startMs && timeMs < r.endMs) ?? null;
+
+  const configFor = (
+    region: import("@/components/video-editor/types").CameraLayoutRegion | null,
+  ): ActiveCameraLayoutConfig =>
+    region
+      ? {
+          layoutPreset: region.layoutPreset,
+          webcamMaskShape: region.webcamMaskShape ?? fallback.webcamMaskShape,
+          webcamSizePreset: region.webcamSizePreset ?? fallback.webcamSizePreset,
+          webcamPosition:
+            region.webcamPosition !== undefined ? region.webcamPosition : fallback.webcamPosition,
+        }
+      : fallback;
+
+  const activeConfig = configFor(activeRegion);
+  const targetLayout = computeCompositeLayout({
+    canvasSize,
+    maxContentSize,
+    screenSize,
+    webcamSize,
+    layoutPreset: activeConfig.layoutPreset,
+    webcamSizePreset: activeConfig.webcamSizePreset,
+    webcamPosition: activeConfig.webcamPosition,
+    webcamMaskShape: activeConfig.webcamMaskShape,
+  });
+
+  if (!targetLayout || sorted.length === 0) {
+    return { activeConfig, layout: targetLayout };
+  }
+
+  // Smoothly interpolate when entering a region or returning to fallback after a region ends.
+  let fromConfig: ActiveCameraLayoutConfig | null = null;
+  let rawT = 1;
+
+  if (activeRegion && timeMs - activeRegion.startMs < CAMERA_LAYOUT_TRANSITION_MS) {
+    const prevRegion =
+      sorted.filter((r) => r.endMs <= activeRegion.startMs).at(-1) ?? null;
+    const isContiguous =
+      prevRegion !== null && Math.abs(activeRegion.startMs - prevRegion.endMs) <= 40;
+    fromConfig = configFor(isContiguous ? prevRegion : null);
+    rawT = Math.max(0, Math.min(1, (timeMs - activeRegion.startMs) / CAMERA_LAYOUT_TRANSITION_MS));
+  } else if (!activeRegion) {
+    const justEnded = sorted
+      .filter((r) => timeMs >= r.endMs && timeMs - r.endMs < CAMERA_LAYOUT_TRANSITION_MS)
+      .at(-1);
+    if (justEnded) {
+      fromConfig = configFor(justEnded);
+      rawT = Math.max(0, Math.min(1, (timeMs - justEnded.endMs) / CAMERA_LAYOUT_TRANSITION_MS));
+    }
+  }
+
+  if (!fromConfig || rawT >= 1) {
+    return { activeConfig, layout: targetLayout };
+  }
+
+  const fromLayout = computeCompositeLayout({
+    canvasSize,
+    maxContentSize,
+    screenSize,
+    webcamSize,
+    layoutPreset: fromConfig.layoutPreset,
+    webcamSizePreset: fromConfig.webcamSizePreset,
+    webcamPosition: fromConfig.webcamPosition,
+    webcamMaskShape: fromConfig.webcamMaskShape,
+  });
+
+  if (!fromLayout) {
+    return { activeConfig, layout: targetLayout };
+  }
+
+  const t = easeInOutCubic(rawT);
+  const screenRect = lerpRect(fromLayout.screenRect, targetLayout.screenRect, t);
+  const webcamRect =
+    fromLayout.webcamRect && targetLayout.webcamRect
+      ? {
+          ...targetLayout.webcamRect,
+          ...lerpRect(fromLayout.webcamRect, targetLayout.webcamRect, t),
+          borderRadius: lerpNumber(
+            fromLayout.webcamRect.borderRadius,
+            targetLayout.webcamRect.borderRadius,
+            t,
+          ),
+        }
+      : targetLayout.webcamRect;
+
+  return {
+    activeConfig,
+    layout: {
+      ...targetLayout,
+      screenRect,
+      webcamRect,
+      screenBorderRadius: lerpNumber(
+        fromLayout.screenBorderRadius ?? 0,
+        targetLayout.screenBorderRadius ?? 0,
+        t,
+      ),
+    },
+  };
 }

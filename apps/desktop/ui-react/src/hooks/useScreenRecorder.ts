@@ -17,8 +17,23 @@ import type {
   RecordedVideoAssetInput,
 } from "@/lib/recordingSession";
 import { requestCameraAccess } from "@/lib/requestCameraAccess";
+import { createShortcutOverlayRecorder } from "@/lib/shortcutOverlay";
 
 let cachedPlatform: string | null = null;
+
+async function recorderCommand<T>(operation: Promise<T> | undefined, message: string, timeoutMs = 5000): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve(operation),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function getCachedPlatform() {
   if (cachedPlatform) {
@@ -64,6 +79,7 @@ const WEBCAM_TARGET_FRAME_RATE = 30;
 type UseScreenRecorderReturn = {
   recording: boolean;
   finalizing: boolean;
+  openingEditor: boolean;
   paused: boolean;
   elapsedSeconds: number;
   countdownValue: number | null;
@@ -88,6 +104,8 @@ type UseScreenRecorderReturn = {
   setWebcamEnabled: (enabled: boolean) => Promise<boolean>;
   cursorCaptureMode: CursorCaptureMode;
   setCursorCaptureMode: (mode: CursorCaptureMode) => void;
+  shortcutOverlayEnabled: boolean;
+  setShortcutOverlayEnabled: (enabled: boolean) => void;
 };
 
 type RecorderHandle = {
@@ -99,6 +117,7 @@ type RecorderHandle = {
 
 type NativeWindowsRecordingHandle = {
   recordingId: number;
+  pauseSupported: boolean;
   finalizing: boolean;
   paused: boolean;
   webcamRecorder: RecorderHandle | null;
@@ -212,7 +231,7 @@ function createBrowserCursorTelemetryRecorder(startedAtMs: number): BrowserCurso
 function createRecorderHandle(
   stream: MediaStream,
   options: MediaRecorderOptions,
-  nativeSidecar?: { kind: "webcam" },
+  nativeSidecar?: { kind: "mic" | "webcam" },
 ): RecorderHandle {
   const recorder = new MediaRecorder(stream, options);
   const chunks: Blob[] = [];
@@ -275,6 +294,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
   const t = useScopedT("editor");
   const [recording, setRecording] = useState(false);
   const [finalizing, setFinalizing] = useState(false);
+  const [openingEditor, setOpeningEditor] = useState(false);
   const [paused, setPaused] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [microphoneEnabled, setMicrophoneEnabled] = useState(() => {
@@ -312,11 +332,27 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
       return "editable-overlay";
     }
   });
+  const [shortcutOverlayEnabled, setShortcutOverlayEnabledState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("foom-shortcut-overlay-capture") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const setShortcutOverlayEnabled = useCallback((enabled: boolean) => {
+    setShortcutOverlayEnabledState(enabled);
+    try {
+      localStorage.setItem("foom-shortcut-overlay-capture", String(enabled));
+    } catch {
+      // Ignore storage failures.
+    }
+  }, []);
   const screenRecorder = useRef<RecorderHandle | null>(null);
   const webcamRecorder = useRef<RecorderHandle | null>(null);
   const nativeWindowsRecording = useRef<NativeWindowsRecordingHandle | null>(null);
   const nativeMacRecording = useRef<NativeMacRecordingHandle | null>(null);
   const browserCursorTelemetryRecorder = useRef<BrowserCursorTelemetryRecorder | null>(null);
+  const shortcutOverlayRecorder = useRef<ReturnType<typeof createShortcutOverlayRecorder> | null>(null);
   const stream = useRef<MediaStream | null>(null);
   const screenStream = useRef<MediaStream | null>(null);
   const microphoneStream = useRef<MediaStream | null>(null);
@@ -336,10 +372,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
   const [countdownValue, setCountdownValue] = useState<number | null>(null);
   const webcamReady = useRef(false);
   const webcamAcquireId = useRef(0);
+  const [nativePauseSupported, setNativePauseSupported] = useState(true);
   const canPauseRecording =
     recording &&
     Boolean(
-      (nativeWindowsRecording.current && !nativeWindowsRecording.current.finalizing) ||
+      (nativePauseSupported && nativeWindowsRecording.current && !nativeWindowsRecording.current.finalizing) ||
       (nativeMacRecording.current && !nativeMacRecording.current.finalizing) ||
       (screenRecorder.current && screenRecorder.current.recorder.state !== "inactive"),
     );
@@ -527,9 +564,18 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
   }, [webcamEnabled, webcamDeviceId, t]);
 
   const openEditorForSavedTake = useCallback(async () => {
-    const result = await window.foomNative.switchToEditor();
-    if (result?.success === false) {
-      throw new Error(result.error ?? result.message ?? "Could not open the editor.");
+    setOpeningEditor(true);
+    try {
+      const result = await recorderCommand<{ success?: boolean; error?: string; message?: string }>(
+        window.foomNative.switchToEditor(),
+        "The recording is saved, but the editor did not respond. Use Open editor to try again.",
+        15000,
+      );
+      if (result?.success === false) {
+        throw new Error(result.error ?? result.message ?? "Could not open the editor.");
+      }
+    } finally {
+      setOpeningEditor(false);
     }
   }, []);
 
@@ -556,6 +602,17 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
       teardownMedia();
       const cursorTelemetry = browserCursorTelemetryRecorder.current?.stop() ?? [];
       browserCursorTelemetryRecorder.current = null;
+      const shortcutEvents = shortcutOverlayRecorder.current?.stop() ?? [];
+      shortcutOverlayRecorder.current = null;
+      try {
+        if (shortcutEvents.length > 0) {
+          localStorage.setItem("foom-pending-shortcut-events", JSON.stringify(shortcutEvents));
+        } else {
+          localStorage.removeItem("foom-pending-shortcut-events");
+        }
+      } catch {
+        // Ignore storage errors.
+      }
       setRecording(false);
       setPaused(false);
       setElapsedSeconds(0);
@@ -563,7 +620,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
       segmentStartedAt.current = null;
       window.foomNative?.setRecordingState?.(false);
 
-      void (async () => {
+      return (async () => {
         try {
           const screenBlob = await activeScreenRecorder.recordedBlobPromise;
           if (discardRecordingId.current === activeRecordingId) {
@@ -663,22 +720,15 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 
       activeNativeRecording.finalizing = true;
       setFinalizing(true);
+      const saveStartedAt = performance.now();
+      let savePhaseStartedAt = saveStartedAt;
+      const markSavePhase = (phase: string) => {
+        const now = performance.now();
+        console.info("[recording-save]", phase, { phaseMs: Math.round(now - savePhaseStartedAt), totalMs: Math.round(now - saveStartedAt) });
+        savePhaseStartedAt = now;
+      };
       const activeWebcamRecorder = activeNativeRecording.webcamRecorder;
       const duration = Math.max(0, getRecordingDurationMs());
-      if (
-        activeWebcamRecorder?.recorder.state === "recording" ||
-        activeWebcamRecorder?.recorder.state === "paused"
-      ) {
-        try {
-          activeWebcamRecorder.recorder.stop();
-        } catch {
-          // Recorder may already be stopping.
-        }
-      }
-      if (activeWebcamRecorder && webcamRecorder.current === activeWebcamRecorder) {
-        webcamRecorder.current = null;
-      }
-
       const clearNativeRecordingState = () => {
         nativeWindowsRecording.current = null;
         teardownMedia();
@@ -690,6 +740,26 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
       };
 
       try {
+        // Stop the native timeline before waiting for browser encoders and queued
+        // webcam writes. Otherwise Saving keeps recording the desktop while the
+        // webcam has already stopped, producing a long, unsynchronized tail.
+        if (!activeNativeRecording.paused && activeNativeRecording.pauseSupported) {
+          const frozen = await window.foomNative.pauseNativeWindowsRecording();
+          if (!frozen.success) {
+            throw new Error(frozen.error ?? "Could not freeze recording before saving. Please retry.");
+          }
+          activeNativeRecording.paused = true;
+          accumulatedDurationMs.current = duration;
+          segmentStartedAt.current = null;
+          setPaused(true);
+          setElapsedSeconds(Math.floor(duration / 1000));
+        }
+        if (activeWebcamRecorder && activeWebcamRecorder.recorder.state !== "inactive") {
+          activeWebcamRecorder.recorder.stop();
+        }
+        if (activeWebcamRecorder && webcamRecorder.current === activeWebcamRecorder) {
+          webcamRecorder.current = null;
+        }
         const microphoneRecorder = activeNativeRecording.microphoneRecorder;
         if (microphoneRecorder && microphoneRecorder.recorder.state !== "inactive") {
           microphoneRecorder.recorder.stop();
@@ -702,6 +772,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
                 return null;
               })
             : null;
+        if (microphoneRecorder?.isNativeSidecarStreamed?.() && microphoneRecorder.nativeSidecarError?.()) {
+          await window.foomNative.discardRecordingSidecar("mic");
+          toast.error("Microphone data could not be saved. The screen recording is preserved.");
+        }
         let fixedWebcamBlob: Blob | null = null;
         if (activeWebcamRecorder && !discard) {
           const webcamBlob = await activeWebcamRecorder.recordedBlobPromise.catch(() => null);
@@ -717,6 +791,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
           }
         }
 
+        markSavePhase("sidecars flushed");
         const result = await window.foomNative.stopNativeWindowsRecording({
           discard,
           micAudioData: microphoneBlob?.size ? await microphoneBlob.arrayBuffer() : null,
@@ -728,16 +803,17 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
             fixedWebcamBlob?.type || activeWebcamRecorder?.recorder.mimeType || null,
           cameraShape: null,
         });
-        if (discard || result.discarded) {
-          clearNativeRecordingState();
-          // Bring the floating HUD toolbar back after a cancelled recording
-          void window.foomNative.hudOverlayShow?.();
-          return true;
-        }
+        markSavePhase("native recording finalized");
         if (!result.success) {
           console.error("Failed to stop native Windows recording:", result.error);
           toast.error(result.error ?? "Failed to stop native Windows recording");
           activeNativeRecording.finalizing = false;
+          return false;
+        }
+        if (discard || result.discarded) {
+          clearNativeRecordingState();
+          // Bring the floating HUD toolbar back after a cancelled recording
+          void window.foomNative.hudOverlayShow?.();
           return true;
         }
 
@@ -767,10 +843,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
         } else {
           toast.error("Recording finished, but no video file was created.");
           activeNativeRecording.finalizing = false;
-          return true;
+          return false;
         }
 
         await openEditorForSavedTake();
+        markSavePhase("editor navigation completed");
         return true;
       } catch (error) {
         console.error("Error saving native Windows recording:", error);
@@ -779,7 +856,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
         );
         void window.foomNative.hudOverlayShow?.();
         activeNativeRecording.finalizing = false;
-        return true;
+        return false;
       } finally {
         setFinalizing(false);
         if (discardRecordingId.current === activeNativeRecording.recordingId) {
@@ -787,7 +864,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
         }
       }
     },
-    [cursorCaptureMode, getRecordingDurationMs, openEditorForSavedTake, teardownMedia],
+    [getRecordingDurationMs, openEditorForSavedTake, teardownMedia],
   );
 
   const finalizeNativeMacRecording = useCallback(
@@ -840,18 +917,19 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
       try {
         const result = await window.foomNative.stopNativeMacRecording(discard);
         const webcamAsset = await webcamAssetPromise;
+        if (!result.success) {
+          console.error("Failed to stop native macOS recording:", result.error);
+          toast.error(result.error ?? "Failed to stop native macOS recording");
+          activeNativeRecording.finalizing = false;
+          return false;
+        }
         if (discard || result.discarded) {
           clearNativeRecordingState();
           // Bring the floating HUD toolbar back after a cancelled recording
           void window.foomNative.hudOverlayShow?.();
           return true;
         }
-        if (!result.success) {
-          console.error("Failed to stop native macOS recording:", result.error);
-          toast.error(result.error ?? "Failed to stop native macOS recording");
-          activeNativeRecording.finalizing = false;
-          return true;
-        }
+
 
         if (webcamAsset && result.path) {
           const attachResult = await window.foomNative.attachNativeMacWebcamRecording({
@@ -882,7 +960,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
         } else {
           toast.error("Recording finished, but no video file was created.");
           activeNativeRecording.finalizing = false;
-          return true;
+          return false;
         }
 
         await openEditorForSavedTake();
@@ -894,7 +972,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
         );
         void window.foomNative.hudOverlayShow?.();
         activeNativeRecording.finalizing = false;
-        return true;
+        return false;
       } finally {
         setFinalizing(false);
         if (discardRecordingId.current === activeNativeRecording.recordingId) {
@@ -913,7 +991,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
     windows: finalizeNativeWindowsRecording,
     mac: finalizeNativeMacRecording,
   };
-  const stopRecording = useRef<() => void>(() => {});
+  const stopRecording = useRef<() => void | Promise<void>>(() => {});
   stopRecording.current = () => {
     if (nativeWindowsRecording.current) {
       void finalizeNativeWindowsRecording(false);
@@ -933,7 +1011,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
     const duration = getRecordingDurationMs();
     const activeRecordingId = recordingId.current;
 
-    finalizeRecording(
+    const completion = finalizeRecording(
       activeScreenRecorder,
       activeWebcamRecorder ?? null,
       duration,
@@ -962,11 +1040,12 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
         }
       }
     }
+    return completion;
   };
 
   const safeHideRecordingOverlayBeforeCapture = useCallback(async () => {
     try {
-      await window.foomNative.hudOverlayHide?.();
+      await recorderCommand(window.foomNative.hudOverlayHide?.(), "Recording controls did not respond.");
       await new Promise((resolve) => window.setTimeout(resolve, 60));
     } catch (error) {
       console.warn("Failed to hide recording toolbar before capture:", error);
@@ -975,9 +1054,38 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 
   const safeShowRecordingOverlayAfterCaptureStart = useCallback(async () => {
     try {
-      await window.foomNative.hudOverlayShow?.();
+      await recorderCommand(window.foomNative.hudOverlayShow?.(), "Recording controls did not respond.");
     } catch (error) {
       console.warn("Failed to show recording toolbar after capture started:", error);
+    }
+  }, []);
+
+  const safeShowRecordingCountdownOverlay = useCallback(
+    async (value: number, source: ProcessedDesktopSource) => {
+      try {
+        const bounds = source.type === "region" ? source.region ?? source.bounds : source.bounds;
+        await recorderCommand(
+          window.foomNative?.recordingCountdownShow?.(value, bounds),
+          "Recording countdown did not respond. Please try recording again.",
+        );
+      } catch (error) {
+        console.warn("Failed to show recording countdown overlay:", error);
+        throw error;
+      }
+    },
+    [],
+  );
+
+  const safeHideRecordingCountdownOverlay = useCallback(async () => {
+    try {
+      await recorderCommand(
+        window.foomNative?.recordingCountdownHide?.(),
+        "Could not dismiss recording countdown. Please retry before recording.",
+      );
+      return true;
+    } catch (error) {
+      console.warn("Failed to hide recording countdown overlay:", error);
+      return false;
     }
   }, []);
 
@@ -1053,9 +1161,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 
   const cancelCountdown = () => {
     countdownRunId.current += 1;
+    startingRecording.current = false;
     setCountdownActive(false);
     setCountdownValue(null);
     setRecording(false);
+    void safeHideRecordingCountdownOverlay();
     void safeShowRecordingOverlayAfterCaptureStart();
   };
 
@@ -1090,7 +1200,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
     let nativeStarted = false;
     try {
       const platform = await getCachedPlatform();
-      if (platform !== "win32") {
+      if (!["win32", "darwin", "linux"].includes(platform)) {
         return false;
       }
 
@@ -1118,6 +1228,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
       }
 
       const activeRecordingId = Date.now();
+      setNativePauseSupported(platform === "win32");
       const displayId = Number(selectedSource.display_id);
       const sourceType = selectedSource.type === "region" ? "region" : selectedSource.id.startsWith("window:") ? "window" : "display";
       const windowHandle = parseWindowHandleFromSourceId(selectedSource.id);
@@ -1213,12 +1324,13 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
         browserMicrophoneRecorder = createRecorderHandle(microphoneStream.current, {
           ...(mimeType ? { mimeType } : {}),
           audioBitsPerSecond: AUDIO_BITRATE_VOICE,
-        });
+        }, { kind: "mic" });
       }
 
       recordingId.current = result.recordingId;
       nativeWindowsRecording.current = {
         recordingId: result.recordingId,
+        pauseSupported: platform === "win32",
         finalizing: false,
         paused: false,
         webcamRecorder: browserWebcamRecorder,
@@ -1403,21 +1515,38 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
   };
 
   const startRecordCountdown = async () => {
-    if (startingRecording.current || countdownActive || recording) {
+    if (startingRecording.current || countdownActive || (recording && !restarting.current)) {
       return;
     }
-
     const runId = countdownRunId.current + 1;
     countdownRunId.current = runId;
+    // Acquire the start lock before the first async preflight to prevent two starts.
     startingRecording.current = true;
     setCountdownActive(true);
     try {
+      const platform = await getCachedPlatform();
+      const fallbackUnsupportedSettings = microphoneEnabled || webcamEnabled || systemAudioEnabled ||
+        (platform === "linux" && cursorCaptureMode !== "system");
+      if (!window.foomNative?.isBrowserPreview && platform !== "win32" && fallbackUnsupportedSettings &&
+          (await window.foomNative.isNativeWindowsCaptureAvailable()).available) {
+        toast.error(platform === "darwin"
+          ? "Native macOS recording currently supports screen video. Turn off microphone, webcam and system audio before recording."
+          : "Native Linux recording currently supports screen video with the system cursor. Turn off microphone, webcam and system audio, and choose the system cursor before recording.");
+        return;
+      }
+
+      if (!isCountdownRunActive(runId)) return;
       // Keep the floating controls visible while the countdown is running.
       let overlayHiddenBeforeStart = false;
       try {
-        setRecording(true);
+        // Countdown is a preparation state, not an active recording. Keeping
+        // `recording` false prevents the elapsed-time effect from running
+        // against a previous capture's segment clock before capture starts.
+        setRecording(false);
         setPaused(false);
         setElapsedSeconds(0);
+        accumulatedDurationMs.current = 0;
+        segmentStartedAt.current = null;
         setCountdownValue(3);
       } catch (e) {
         console.warn("Failed to prepare the recording countdown:", e);
@@ -1459,6 +1588,19 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
         return;
       }
 
+      // The Windows native capturer can take noticeable time to initialize.
+      // Determine its availability before the countdown so that initialization
+      // can happen while the final countdown frame is still visible.
+      let useNativeWindowsCapture = false;
+      try {
+        if ((await getCachedPlatform()) === "win32") {
+          const availability = await window.foomNative.isNativeWindowsCaptureAvailable();
+          useNativeWindowsCapture = availability.success && availability.available;
+        }
+      } catch (error) {
+        console.warn("Could not preflight native Windows capture:", error);
+      }
+
       try {
         const platform = await getCachedPlatform();
         if (platform === "darwin" && cursorCaptureMode === "editable-overlay") {
@@ -1485,30 +1627,59 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
         return;
       }
 
-      // Keep the countdown in the floating toolbar. Do not create a separate
-      // full-screen transparent window over the user's desktop.
+      // Show the countdown over the selected capture bounds while the toolbar
+      // stays available for cancellation.
       for (let value = 3; value >= 1; value -= 1) {
         if (!isCountdownRunActive(runId)) return;
         setCountdownValue(value);
+        await safeShowRecordingCountdownOverlay(value, selectedSource);
         await new Promise((resolve) => window.setTimeout(resolve, 1000));
       }
 
       if (!isCountdownRunActive(runId)) return;
-      setCountdownValue(null);
 
-      await safeHideRecordingOverlayBeforeCapture();
-      overlayHiddenBeforeStart = true;
+      if (!useNativeWindowsCapture) {
+        // Browser and macOS capture cannot exclude the countdown surface from
+        // the first frame, so dismiss both overlays before starting them.
+        setCountdownValue(null);
+        if (!(await safeHideRecordingCountdownOverlay())) {
+          throw new Error("The countdown could not be hidden. Recording was not started; please retry.");
+        }
+        await safeHideRecordingOverlayBeforeCapture();
+        overlayHiddenBeforeStart = true;
+      } else {
+        // The countdown window covers the full capture bounds. Hide it before
+        // native capture starts, but keep the compact toolbar visible and
+        // responsive while WGC initializes.
+        setCountdownValue(0);
+        if (!(await safeHideRecordingCountdownOverlay())) {
+          throw new Error("The countdown could not be hidden. Recording was not started; please retry.");
+        }
+      }
 
       try {
         await startRecording(runId, selectedSource);
       } catch (error) {
         // Catch block of startRecording handles resetting state & restoring overlay
       }
-    } finally {
-      startingRecording.current = false;
-      if (countdownRunId.current === runId) {
-        setCountdownActive(false);
+      setCountdownValue(null);
+    } catch (error) {
+      if (isCountdownRunActive(runId)) {
+        setRecording(false);
+        setPaused(false);
         setCountdownValue(null);
+        setCountdownActive(false);
+        startingRecording.current = false;
+        toast.error(error instanceof Error ? error.message : "Recording preparation failed. Please try again.");
+      }
+    } finally {
+      if (countdownRunId.current === runId) {
+        await safeHideRecordingCountdownOverlay();
+        if (countdownRunId.current === runId) {
+          startingRecording.current = false;
+          setCountdownActive(false);
+          setCountdownValue(null);
+        }
       }
     }
   };
@@ -1710,6 +1881,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
       browserCursorTelemetryRecorder.current = createBrowserCursorTelemetryRecorder(
         performance.now(),
       );
+      shortcutOverlayRecorder.current?.stop();
+      shortcutOverlayRecorder.current = shortcutOverlayEnabled
+        ? createShortcutOverlayRecorder(performance.now())
+        : null;
       screenRecorder.current.recorder.addEventListener(
         "error",
         () => {
@@ -1772,12 +1947,15 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
       webcamRecorder.current = null;
       browserCursorTelemetryRecorder.current?.stop();
       browserCursorTelemetryRecorder.current = null;
+      shortcutOverlayRecorder.current?.stop();
+      shortcutOverlayRecorder.current = null;
       teardownMedia();
       await safeShowRecordingOverlayAfterCaptureStart();
     }
   };
 
   const togglePaused = () => {
+    if (nativeWindowsRecording.current && !nativePauseSupported) return;
     const activeNativeWindowsRecording = nativeWindowsRecording.current;
     if (activeNativeWindowsRecording && !activeNativeWindowsRecording.finalizing) {
       void (async () => {
@@ -1957,15 +2135,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
       restarting.current = true;
       discardRecordingId.current = activeRecordingId;
       try {
-        await finalizeNativeWindowsRecording(true);
-        // Bring back HUD, then open source selector with countdown — same flow as fresh record
-        void window.foomNative.hudOverlayShow?.();
-        if (window.foomNative?.openSourceSelector) {
-          localStorage.setItem("foom-start-recording-after-select", "true");
-          await openRecordingSourceSelector();
-        } else {
-          await startRecordCountdown();
-        }
+        const discarded = await finalizeNativeWindowsRecording(true);
+        if (!discarded) return;
+        await startRecordCountdown();
       } finally {
         restarting.current = false;
       }
@@ -1976,15 +2148,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
       restarting.current = true;
       discardRecordingId.current = activeRecordingId;
       try {
-        await finalizeNativeMacRecording(true);
-        // Bring back HUD, then open source selector with countdown — same flow as fresh record
-        void window.foomNative.hudOverlayShow?.();
-        if (window.foomNative?.openSourceSelector) {
-          localStorage.setItem("foom-start-recording-after-select", "true");
-          await openRecordingSourceSelector();
-        } else {
-          await startRecordCountdown();
-        }
+        const discarded = await finalizeNativeMacRecording(true);
+        if (!discarded) return;
+        await startRecordCountdown();
       } finally {
         restarting.current = false;
       }
@@ -2019,8 +2185,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
       );
     }
 
-    stopRecording.current();
+    const completion = stopRecording.current();
     await Promise.all(stopPromises);
+    await completion;
 
     try {
       // For browser-based recording restart go through countdown, no source selector needed
@@ -2087,6 +2254,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
   return {
     recording,
     finalizing,
+    openingEditor,
     paused,
     elapsedSeconds,
     countdownValue,
@@ -2111,5 +2279,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
     setWebcamEnabled,
     cursorCaptureMode,
     setCursorCaptureMode,
+    shortcutOverlayEnabled,
+    setShortcutOverlayEnabled,
   };
 }

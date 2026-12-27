@@ -76,7 +76,9 @@ The Windows workflows verify desktop types, unit tests, Rust tests, and compilat
 
 MP4 export uses a source-copy fast path when no edit changes the frames. Edited exports use WebCodecs and the editor compositor, preferring hardware encoding and falling back to software encoding when the device cannot initialize a hardware encoder. The compositor still renders output frames sequentially, so complex compositions and high resolutions can take longer than real time. GIF export is also a frame-rendering workload.
 
-The editor supports adding an audio soundtrack and timed captions. Automatic captions and noise reduction depend on their configured providers and device support. Native capture and installer configuration currently target Windows; a portable web editor does not establish macOS or Linux capture support.
+The editor supports looping imported soundtracks, editable captions and SRT export. Automatic captions use a local Whisper Tiny worker: first use downloads approximately 75 MB of model files from Hugging Face, then cached files can be reused offline. Audio is not uploaded. Clearing application data removes the model cache. Local voice cleanup reduces rumble and hiss in source audio using matching preview/export filters; it does not separate voices from other speakers or system audio.
+
+Windows remains the first native target. Experimental FFmpeg capture adapters are implemented for macOS AVFoundation display capture and Linux X11 display/region capture. They require FFmpeg device support and OS recording permission. Wayland, per-window capture, audio/device sidecars, editable cursor telemetry and pause are not supported by these fallback adapters. Their capture-to-editor flow requires runtime validation on the target operating systems before release support can be claimed. Windows release acceptance also still requires clean-install and device-matrix validation.
 
 ## Website
 

@@ -1,6 +1,10 @@
+import { Suspense, lazy } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { SourceSelector } from "@/components/launch/SourceSelector";
 import { TooltipProvider } from "@/components/ui/tooltip";
+
+const SourceSelector = lazy(() =>
+  import("@/components/launch/SourceSelector").then((m) => ({ default: m.SourceSelector })),
+);
 
 export const Route = createFileRoute("/source-selector")({
   component: SourceSelectorWindow,
@@ -9,7 +13,9 @@ export const Route = createFileRoute("/source-selector")({
 function SourceSelectorWindow() {
   return (
     <TooltipProvider>
-      <SourceSelector />
+      <Suspense fallback={null}>
+        <SourceSelector />
+      </Suspense>
     </TooltipProvider>
   );
 }

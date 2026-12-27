@@ -1,4 +1,5 @@
-import { followSoundtrack } from "@/lib/soundtrack";
+import { computeSoundtrackGain, followSoundtrack } from "@/lib/soundtrack";
+import { createVoiceCleanupGraph, voiceCleanupAmount, type VoiceCleanupSettings } from "@/lib/voiceCleanup";
 import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } from "mediabunny";
 import type { SpeedRegion, TrimRegion } from "@/components/video-editor/types";
 import { normalizeTrimRegions } from "./trimRegions";
@@ -221,7 +222,8 @@ export class AudioProcessor {
 		speedRegions: SpeedRegion[] | undefined,
 		validatedDurationSec: number,
 		exportCodec: ExportAudioCodec,
-		soundtrack?: { url: string; volume: number },
+		soundtrack?: { url: string; volume: number; fadeInMs?: number; fadeOutMs?: number },
+		noiseReduction?: VoiceCleanupSettings,
 	): Promise<void> {
 		const sortedTrims = normalizeTrimRegions(trimRegions, validatedDurationSec * 1000);
 		const sortedSpeedRegions = speedRegions
@@ -236,13 +238,14 @@ export class AudioProcessor {
 			: [];
 
 		// Speed edits need timeline playback to preserve pitch.
-		if (soundtrack || sortedSpeedRegions.length > 0) {
+		if (soundtrack || sortedSpeedRegions.length > 0 || voiceCleanupAmount(noiseReduction) > 0) {
 			const renderedAudioBlob = await this.renderPitchPreservedTimelineAudio(
 				videoUrl,
 				sortedTrims,
 				sortedSpeedRegions,
 				validatedDurationSec,
 				soundtrack,
+				noiseReduction,
 			);
 			if (!this.cancelled && renderedAudioBlob.size > 0) {
 				await this.muxRenderedAudioBlob(renderedAudioBlob, muxer, exportCodec);
@@ -406,7 +409,8 @@ export class AudioProcessor {
 		trimRegions: TrimRegion[],
 		speedRegions: SpeedRegion[],
 		validatedDurationSec: number,
-		soundtrack?: { url: string; volume: number },
+		soundtrack?: { url: string; volume: number; fadeInMs?: number; fadeOutMs?: number },
+		noiseReduction?: VoiceCleanupSettings,
 	): Promise<Blob> {
 		const media = document.createElement("video");
 		media.src = videoUrl;
@@ -429,9 +433,13 @@ export class AudioProcessor {
 		const audioContext = new AudioContext();
 		const sourceNode = audioContext.createMediaElementSource(media);
 		const destinationNode = audioContext.createMediaStreamDestination();
-		sourceNode.connect(destinationNode);
+		const cleanup = createVoiceCleanupGraph(audioContext);
+		cleanup.update(noiseReduction);
+		sourceNode.connect(cleanup.input);
+		cleanup.output.connect(destinationNode);
 
 		const music = soundtrack ? new Audio() : null;
+		let musicGain: GainNode | null = null;
 		let stopMusic: (() => void) | undefined;
 		let musicFailure: Error | undefined;
 		let rafId: number | null = null;
@@ -444,7 +452,14 @@ export class AudioProcessor {
 				await this.waitForLoadedMetadata(music);
 				const musicNode = audioContext.createMediaElementSource(music);
 				const gain = audioContext.createGain();
-				gain.gain.value = soundtrack.volume;
+				gain.gain.value = computeSoundtrackGain({
+					volume: soundtrack.volume,
+					fadeInMs: soundtrack.fadeInMs,
+					fadeOutMs: soundtrack.fadeOutMs,
+					currentTimeMs: 0,
+					durationMs: validatedDurationSec * 1000,
+				});
+				musicGain = gain;
 				musicNode.connect(gain).connect(destinationNode);
 				stopMusic = followSoundtrack(media, music, error => { musicFailure = error; });
 			}
@@ -520,6 +535,15 @@ export class AudioProcessor {
 					}
 
 					const currentTimeMs = media.currentTime * 1000;
+					if (musicGain && soundtrack) {
+						musicGain.gain.value = computeSoundtrackGain({
+							volume: soundtrack.volume,
+							fadeInMs: soundtrack.fadeInMs,
+							fadeOutMs: soundtrack.fadeOutMs,
+							currentTimeMs,
+							durationMs: validatedDurationSec * 1000,
+						});
+					}
 					const activeTrimRegion = this.findActiveTrimRegion(currentTimeMs, trimRegions);
 
 					if (activeTrimRegion && !media.paused && !media.ended) {
@@ -596,6 +620,7 @@ export class AudioProcessor {
 			destinationNode.stream.getTracks().forEach((track) => track.stop());
 			sourceNode.disconnect();
 			destinationNode.disconnect();
+			cleanup.disconnect();
 			await audioContext.close();
 			media.src = "";
 			media.load();

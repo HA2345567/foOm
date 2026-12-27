@@ -2,12 +2,14 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { invoke, convertFileSrc, getByLabel, setIgnoreCursorEvents } = vi.hoisted(() => ({
+const { invoke, convertFileSrc, getByLabel, setIgnoreCursorEvents, emitTo } = vi.hoisted(() => ({
+  emitTo: vi.fn().mockResolvedValue(undefined),
   invoke: vi.fn(),
   convertFileSrc: vi.fn((path: string) => `asset://${path}`),
 getByLabel: vi.fn(),
 setIgnoreCursorEvents: vi.fn().mockResolvedValue(undefined),
 }));
+vi.mock("@tauri-apps/api/event", () => ({ emitTo }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke, convertFileSrc }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ onCloseRequested: vi.fn().mockResolvedValue(() => {}) }),
@@ -17,6 +19,35 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 
 describe("tauriCompat desktop media", () => {
+  it("sends recording sidecars as a binary body without expanding bytes into JSON", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    const { installTauriCompatBridge } = await import("./tauriCompat");
+    installTauriCompatBridge();
+    invoke.mockResolvedValueOnce(undefined);
+    const bytes = new Uint8Array([0, 127, 255]).buffer;
+    expect(await window.foomNative.appendRecordingSidecarChunk("webcam", bytes, 1234, 2)).toEqual({ success: true });
+    expect(invoke).toHaveBeenCalledWith("append_recording_sidecar_chunk_binary", bytes, {
+      headers: { "x-foom-sidecar-kind": "webcam", "x-foom-timestamp-ms": "1234", "x-foom-sequence": "2" },
+    });
+    expect(invoke.mock.calls.at(-1)?.[1]).toBe(bytes);
+  });
+  it("hands the saved take to the main editor once without navigating the recorder", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    const { installTauriCompatBridge } = await import("./tauriCompat");
+    installTauriCompatBridge();
+    const session = { screenVideoPath: "C:/take.mp4" };
+    localStorage.setItem("foom-current-recording-session", JSON.stringify(session));
+    window.location.hash = "";
+
+    expect(await window.foomNative.switchToEditor()).toEqual({ success: true });
+
+    expect(emitTo).toHaveBeenCalledOnce();
+    expect(emitTo).toHaveBeenCalledWith("main", "navigate-to-editor", expect.objectContaining({ recordingSession: session }));
+    expect(invoke).toHaveBeenCalledWith("switch_to_main_window", undefined);
+    expect(window.location.hash).toBe("");
+    expect(JSON.parse(localStorage.getItem("foom-navigation-payload")!)).toMatchObject({ recordingSession: session });
+  });
+
   it.each([true, false])("applies ignore-cursor-events=%s to the recording overlay", async (ignore) => {
     Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
     const overlayWindow = { setIgnoreCursorEvents };
@@ -130,6 +161,7 @@ describe("tauriCompat desktop media", () => {
     expect(await window.foomNative.getSelectedSource()).toEqual(expect.objectContaining({ id: "custom_area", type: "region", region }));
   });
   it("uses the selected physical region instead of a hardcoded crop", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
     invoke.mockResolvedValue("proj_region");
     const { installTauriCompatBridge } = await import("./tauriCompat");
@@ -154,6 +186,7 @@ describe("tauriCompat desktop media", () => {
     expect(invoke).not.toHaveBeenCalledWith("start_recording", expect.anything());
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     localStorage.clear();
     vi.clearAllMocks();
     Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
@@ -189,11 +222,8 @@ describe("tauriCompat desktop media", () => {
     const result = await window.foomNative.appendRecordingSidecarChunk("webcam", data, 1250, 2);
 
     expect(result.success).toBe(true);
-    expect(invoke).toHaveBeenCalledWith("append_recording_sidecar_chunk", {
-      kind: "webcam",
-      bytes: [4, 5, 6],
-      timestampMs: 1250,
-      sequence: 2,
+    expect(invoke).toHaveBeenCalledWith("append_recording_sidecar_chunk_binary", data, {
+      headers: { "x-foom-sidecar-kind": "webcam", "x-foom-timestamp-ms": "1250", "x-foom-sequence": "2" },
     });
   });
 
@@ -321,6 +351,27 @@ describe("tauriCompat desktop media", () => {
     expect(response.data.samples.map((sample: { timeMs: number; cursorType: string }) => [sample.timeMs, sample.cursorType])).toEqual([
       [0, "arrow"], [500, "text"], [1000, "pointer"],
     ]);
+  });
+
+  it("uses synchronized macOS cursor events and hides the overlay on other displays", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    invoke.mockResolvedValueOnce({
+      width: 2880, height: 1800, duration: 2000, captureX: 0, captureY: 0,
+      events: [
+        { type: "click_down", x: 1440, y: 450, t: 123, btn: "left" },
+        { type: "typing", t: 275 },
+        { type: "move", x: -10, y: 350, t: 700, visible: false },
+        { type: "move", x: 30, y: 350, t: 1000, visible: true },
+      ],
+    });
+    const { installTauriCompatBridge } = await import("./tauriCompat");
+    installTauriCompatBridge();
+    const { data } = await window.foomNative.invokeNativeBridge({
+      domain: "cursor", action: "getRecordingData", payload: { videoPath: "/Users/test/proj_mac.mp4" },
+    });
+    expect(data.samples[0]).toMatchObject({ timeMs: 123, cx: 0.5, cy: 0.25, interactionType: "click" });
+    expect(data.samples.map((sample: { visible: boolean }) => sample.visible)).toEqual([true, false, true]);
+    expect(data.motion.events.map((event: { type: string }) => event.type)).toEqual(["click", "typing", "move"]);
   });
 });
 

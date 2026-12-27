@@ -1,5 +1,6 @@
 import { getCursorSpringConfig } from "@/components/video-editor/videoPlayback/motionSmoothing";
 import type { CursorRecordingData, CursorRecordingSample } from "@/native/contracts";
+import { CURSOR_ANCHOR_WINDOW_MS } from "@/lib/motion/config";
 
 /**
  * Offline cursor-path smoothing for native recordings.
@@ -56,12 +57,12 @@ function binarySearchAtOrBefore(
 }
 
 /** Linear interpolation of a sample run's position at an arbitrary time. */
-function interpolateRun(samples: CursorRecordingSample[], timeMs: number): SmoothedCursorPosition {
+function interpolateRun(samples: CursorRecordingSample[], timeMs: number, times = samples.map(sample => sample.timeMs)): SmoothedCursorPosition {
 	const last = samples.length - 1;
 	if (timeMs <= samples[0].timeMs) return { cx: samples[0].cx, cy: samples[0].cy };
 	if (timeMs >= samples[last].timeMs) return { cx: samples[last].cx, cy: samples[last].cy };
 	const i = binarySearchAtOrBefore(
-		samples.map((s) => s.timeMs),
+		times,
 		timeMs,
 		last,
 	);
@@ -126,10 +127,11 @@ function buildSmoothedRun(
 	const times = new Float32Array(n);
 	const rawX = new Float32Array(n);
 	const rawY = new Float32Array(n);
+	const sampleTimes = samples.map(sample => sample.timeMs);
 	for (let i = 0; i < n; i++) {
 		const t = i === n - 1 ? end : start + i * STEP_MS;
 		times[i] = t;
-		const p = interpolateRun(samples, t);
+		const p = interpolateRun(samples, t, sampleTimes);
 		rawX[i] = p.cx;
 		rawY[i] = p.cy;
 	}
@@ -200,11 +202,34 @@ function buildSmoothedPath(
 				}
 			: buildSmoothedRun(run, config.stiffness, config.damping, config.mass),
 	);
+	const anchors = runs.flatMap(run => run.filter(sample =>
+		sample.interactionType === "click" || sample.interactionType === "double-click" ||
+		sample.interactionType === "right-click" || sample.interactionType === "middle-click",
+	));
+	const anchorTimes = anchors.map(anchor => anchor.timeMs);
 
 	return {
 		sampleAt(timeMs) {
 			for (const run of smoothedRuns) {
-				if (timeMs >= run.start && timeMs <= run.end) return sampleRun(run, timeMs);
+				if (timeMs < run.start || timeMs > run.end) continue;
+				const position = sampleRun(run, timeMs);
+				const index = binarySearchAtOrBefore(anchorTimes, timeMs, anchors.length - 1);
+				const before = anchors[index];
+				const after = anchors[index + 1];
+				const anchor = !before || (after && after.timeMs - timeMs < timeMs - before.timeMs) ? after : before;
+				if (!anchor || anchor.timeMs < run.start || anchor.timeMs > run.end) return position;
+				const distance = Math.abs(timeMs - anchor.timeMs);
+				if (distance === 0) return { cx: anchor.cx, cy: anchor.cy };
+				const neighbor = timeMs < anchor.timeMs ? before : after;
+				const radius = Math.min(CURSOR_ANCHOR_WINDOW_MS, neighbor ? Math.abs(anchor.timeMs - neighbor.timeMs) / 2 : Infinity);
+				if (distance >= radius) return position;
+				const reference = sampleRun(run, anchor.timeMs);
+				const remaining = 1 - distance / radius;
+				const weight = remaining * remaining * (3 - 2 * remaining);
+				return {
+					cx: clamp(position.cx + (anchor.cx - reference.cx) * weight, 0, 1),
+					cy: clamp(position.cy + (anchor.cy - reference.cy) * weight, 0, 1),
+				};
 			}
 			return null;
 		},

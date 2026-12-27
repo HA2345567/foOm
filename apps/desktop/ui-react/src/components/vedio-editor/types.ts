@@ -3,6 +3,7 @@ import type { NativeCursorType } from "@/native/contracts";
 
 export type ZoomDepth = 1 | 2 | 3 | 4 | 5 | 6;
 export type ZoomFocusMode = "manual" | "auto";
+export type ZoomEasingCurve = "smooth" | "snappy" | "ease-in-out" | "linear";
 export type { WebcamLayoutPreset };
 /** Webcam size as a percentage of the canvas reference dimension (10-50). */
 export type WebcamSizePreset = number;
@@ -23,6 +24,40 @@ export const DEFAULT_WEBCAM_REACTIVE_ZOOM = true;
 export interface WebcamPosition {
 	cx: number; // normalized horizontal center (0-1)
 	cy: number; // normalized vertical center (0-1)
+}
+
+export interface WebcamColorGrading {
+	brightness: number; // 0.5 - 1.5 (1 = neutral)
+	contrast: number; // 0.5 - 1.5 (1 = neutral)
+	saturation: number; // 0.0 - 1.5 (1 = neutral)
+}
+
+export const DEFAULT_WEBCAM_COLOR_GRADING: WebcamColorGrading = {
+	brightness: 1,
+	contrast: 1,
+	saturation: 1,
+};
+
+export function buildWebcamFilterString(grading?: WebcamColorGrading | null): string {
+	if (!grading) return "none";
+	const b = Number.isFinite(grading.brightness) ? Math.max(0.5, Math.min(1.5, grading.brightness)) : 1;
+	const c = Number.isFinite(grading.contrast) ? Math.max(0.5, Math.min(1.5, grading.contrast)) : 1;
+	const s = Number.isFinite(grading.saturation) ? Math.max(0, Math.min(1.5, grading.saturation)) : 1;
+	if (Math.abs(b - 1) < 0.005 && Math.abs(c - 1) < 0.005 && Math.abs(s - 1) < 0.005) {
+		return "none";
+	}
+	return `brightness(${b.toFixed(2)}) contrast(${c.toFixed(2)}) saturate(${s.toFixed(2)})`;
+}
+
+export interface CameraLayoutRegion {
+	id: string;
+	source?: "manual" | "silence";
+	startMs: number;
+	endMs: number;
+	layoutPreset: WebcamLayoutPreset;
+	webcamMaskShape?: WebcamMaskShape;
+	webcamSizePreset?: WebcamSizePreset;
+	webcamPosition?: WebcamPosition | null;
 }
 
 export const DEFAULT_WEBCAM_POSITION: WebcamPosition | null = null;
@@ -71,14 +106,24 @@ export type ZoomRegionSource = "auto" | "manual";
 
 export interface ZoomRegion {
 	id: string;
+	motionReason?: import("@/lib/motion/planner").PlannedZoom["reason"];
+	motionPans?: import("@/lib/motion/planner").PlannedZoom["pans"];
+	generatedActionMs?: number;
+	/** Source click timestamp; independent of a shortened hold or clip boundary. */
+	anchorTimeMs?: number;
 	startMs: number;
 	endMs: number;
 	depth: ZoomDepth;
 	focus: ZoomFocus;
 	focusMode?: ZoomFocusMode;
+	/** Overrides click anchoring when the user enables cursor-follow globally. */
+	followCursor?: boolean;
 	rotationPreset?: Rotation3DPreset;
+	/** Floor reflection opacity (0-1) when 3D perspective/tilt is active. */
+	threeDReflection?: number;
 	/** Custom scale overriding the preset depth (1.0-5.0, two decimal precision). */
 	customScale?: number;
+	easingCurve?: ZoomEasingCurve;
 	source?: ZoomRegionSource;
 }
 
@@ -210,6 +255,20 @@ export interface TrimRegion {
 	endMs: number;
 }
 
+export interface LoupeRegion {
+	id: string;
+	startMs: number;
+	endMs: number;
+	/** Normalized horizontal center (0-1) on the canvas. */
+	cx: number;
+	cy: number;
+	/** Diameter as percentage (8-45) of min(canvasWidth, canvasHeight). */
+	sizePercent: number;
+	/** Magnification factor (1.2-4.0). */
+	magnification: number;
+	shape?: "circle" | "rounded";
+}
+
 export type AnnotationType = "text" | "image" | "figure" | "blur";
 
 export type ArrowDirection =
@@ -229,7 +288,7 @@ export interface FigureData {
 }
 
 export type BlurShape = "rectangle" | "oval" | "freehand";
-export type BlurType = "blur" | "mosaic";
+export type BlurType = "blur" | "mosaic" | "pixelate" | "solid";
 export type BlurColor = "white" | "black";
 
 export const MIN_BLUR_INTENSITY = 2;

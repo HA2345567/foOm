@@ -1,4 +1,5 @@
 import { loadSoundtrack, type Soundtrack } from "@/lib/soundtrack";
+import { voiceCleanupAmount } from "@/lib/voiceCleanup";
 import type { PaddingEdges } from "@/lib/canvasPadding";
 import type {
 	AnnotationRegion,
@@ -27,6 +28,11 @@ export interface VideoExporterConfig extends ExportConfig {
 	soundtrack?: Soundtrack;
 	webcamVideoUrl?: string;
 	wallpaper: string;
+	backgroundOpacity?: number;
+	backgroundFit?: "cover" | "contain" | "fill";
+	frameBorderWidth?: number;
+	frameBorderColor?: string;
+	frameBorderOpacity?: number;
 	zoomRegions: ZoomRegion[];
 	trimRegions?: TrimRegion[];
 	speedRegions?: SpeedRegion[];
@@ -40,8 +46,13 @@ export interface VideoExporterConfig extends ExportConfig {
 	videoPadding?: number;
 	cropRegion: CropRegion;
 	webcamLayoutPreset?: WebcamLayoutPreset;
+	cameraLayoutRegions?: import("@/components/video-editor/types").CameraLayoutRegion[];
+	threeDRotationPreset?: import("@/components/video-editor/types").Rotation3DPreset | null;
+	threeDReflection?: number;
 	webcamMaskShape?: import("@/components/video-editor/types").WebcamMaskShape;
 	webcamMirrored?: boolean;
+	webcamColorGrading?: import("@/components/vedio-editor/types").WebcamColorGrading;
+	webcamFaceTrack?: import("@/lib/cameraFaceTrack").CameraFaceSample[];
 	webcamReactiveZoom?: boolean;
 	webcamSizePreset?: WebcamSizePreset;
 	webcamPosition?: { cx: number; cy: number } | null;
@@ -53,6 +64,7 @@ export interface VideoExporterConfig extends ExportConfig {
 	cursorClipToBounds?: boolean;
 	cursorTheme?: string;
 	annotationRegions?: AnnotationRegion[];
+	loupeRegions?: import("@/components/vedio-editor/types").LoupeRegion[];
 	previewWidth?: number;
 	previewHeight?: number;
 	cursorTelemetry?: import("@/components/video-editor/types").CursorTelemetryPoint[];
@@ -118,6 +130,7 @@ export function getSourceCopyFastPathBlockers(
 		);
 	}
 	if (config.soundtrack) blockers.push("imported audio is present");
+	if (voiceCleanupAmount(config.noiseReduction) > 0) blockers.push("voice cleanup is enabled");
 	if (config.webcamVideoUrl) blockers.push("webcam overlay is enabled");
 	if (hasActiveTimeRegions(config.trimRegions)) blockers.push("trim regions are present");
 	if (hasActiveSpeedRegions(config.speedRegions)) blockers.push("speed regions are present");
@@ -247,6 +260,11 @@ export class VideoExporter {
 				width: this.config.width,
 				height: this.config.height,
 				wallpaper: this.config.wallpaper,
+				backgroundOpacity: this.config.backgroundOpacity,
+				backgroundFit: this.config.backgroundFit,
+				frameBorderWidth: this.config.frameBorderWidth,
+				frameBorderColor: this.config.frameBorderColor,
+				frameBorderOpacity: this.config.frameBorderOpacity,
 				zoomRegions: this.config.zoomRegions,
 				showShadow: this.config.showShadow,
 				shadowIntensity: this.config.shadowIntensity,
@@ -267,12 +285,18 @@ export class VideoExporter {
 				videoHeight: videoInfo.height,
 				webcamSize: webcamInfo ? { width: webcamInfo.width, height: webcamInfo.height } : null,
 				webcamLayoutPreset: this.config.webcamLayoutPreset,
+				cameraLayoutRegions: this.config.cameraLayoutRegions,
+				threeDRotationPreset: this.config.threeDRotationPreset,
+				threeDReflection: this.config.threeDReflection,
 				webcamMaskShape: this.config.webcamMaskShape,
 				webcamMirrored: this.config.webcamMirrored,
+				webcamColorGrading: this.config.webcamColorGrading,
+                webcamFaceTrack: this.config.webcamFaceTrack,
 				webcamReactiveZoom: this.config.webcamReactiveZoom,
 				webcamSizePreset: this.config.webcamSizePreset,
 				webcamPosition: this.config.webcamPosition,
 				annotationRegions: this.config.annotationRegions,
+				loupeRegions: this.config.loupeRegions,
 				speedRegions: this.config.speedRegions,
 				previewWidth: this.config.previewWidth,
 				previewHeight: this.config.previewHeight,
@@ -494,7 +518,7 @@ export class VideoExporter {
 					let sourceUrl: string | undefined;
 					try {
 						const soundtrack = this.config.soundtrack;
-						if (soundtrack || this.config.speedRegions?.length) {
+						if (soundtrack || this.config.speedRegions?.length || voiceCleanupAmount(this.config.noiseReduction) > 0) {
 							const blob = await this.loadSourceBlob();
 							if (!blob) throw new Error("Could not read recording while rendering audio.");
 							sourceUrl = URL.createObjectURL(blob);
@@ -503,7 +527,15 @@ export class VideoExporter {
 						await this.audioProcessor.process(
 							demuxer, muxer, sourceUrl ?? this.config.videoUrl, this.config.trimRegions,
 							this.config.speedRegions, videoInfo.duration, audioExportCodec,
-							musicUrl && soundtrack ? { url: musicUrl, volume: soundtrack.volume } : undefined,
+							musicUrl && soundtrack
+								? {
+										url: musicUrl,
+										volume: soundtrack.volume,
+										fadeInMs: soundtrack.fadeInMs,
+										fadeOutMs: soundtrack.fadeOutMs,
+									}
+								: undefined,
+							this.config.noiseReduction,
 						);
 					} finally {
 						if (musicUrl) URL.revokeObjectURL(musicUrl);
@@ -567,7 +599,7 @@ export class VideoExporter {
 
 							const metadata: EncodedVideoChunkMetadata = {
 								decoderConfig: {
-									codec: this.config.codec || "avc1.640033",
+									codec: this.config.codec || (this.config.format === "webm" ? "vp09.00.10.08" : "avc1.640033"),
 									codedWidth: this.config.width,
 									codedHeight: this.config.height,
 									description: this.videoDescription,
@@ -600,7 +632,7 @@ export class VideoExporter {
 		});
 
 		const encoderConfig: VideoEncoderConfig = {
-			codec: this.config.codec || "avc1.640033",
+			codec: this.config.codec || (this.config.format === "webm" ? "vp09.00.10.08" : "avc1.640033"),
 			width: this.config.width,
 			height: this.config.height,
 			bitrate: this.config.bitrate,

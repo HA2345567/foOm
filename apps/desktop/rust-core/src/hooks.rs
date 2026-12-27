@@ -11,17 +11,21 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DeleteObject, GetObjectW, BITMAP};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetCursorInfo, GetIconInfo, GetMessageW, LoadCursorW,
+    CallNextHookEx, DispatchMessageW, GetCursorInfo, GetForegroundWindow, GetIconInfo, GetMessageW, LoadCursorW,
     PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
     CURSORINFO, ICONINFO, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_HELP, IDC_IBEAM,
     IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_UPARROW, IDC_WAIT,
-    MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(tag = "type")]
 pub enum InputEvent {
+    #[serde(rename = "typing")]
+    Typing { t: u64 },
+    #[serde(rename = "window_switch")]
+    WindowSwitch { t: u64 },
     #[serde(rename = "move")]
     MouseMove {
         x: i32,
@@ -261,7 +265,19 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     CallNextHookEx(None, code, wparam, lparam)
 }
 
-pub fn start_hooks() {
+unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Never read the key payload. Only timestamp activity during active recording.
+    if code == 0 && wparam.0 == WM_KEYDOWN as usize && !hooks_are_paused() {
+        if let Ok(sender) = EVENT_TX.lock() {
+            if let Some(sender) = sender.as_ref() {
+                let _ = sender.send(InputEvent::Typing { t: get_elapsed_ms() });
+            }
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+
+pub fn start_hooks(start_time: Instant) {
     let mut runtime = HOOK_RUNTIME.lock().unwrap();
     if runtime.is_some() {
         return;
@@ -269,7 +285,7 @@ pub fn start_hooks() {
     // Prime system cursor handles before the low-level callback starts so the
     // first movement does not perform handle loading inside Windows' hook path.
     let _ = cursor_type_for_handle(0);
-    *START_TIME.lock().unwrap() = Some(Instant::now());
+    *START_TIME.lock().unwrap() = Some(start_time);
     *PAUSE_STARTED.lock().unwrap() = None;
     *PAUSED_TOTAL.lock().unwrap() = Duration::ZERO;
     EVENTS.lock().unwrap().clear();
@@ -297,8 +313,17 @@ pub fn start_hooks() {
     let cursor_thread_stop_signal = Arc::clone(&cursor_thread_stop);
     let cursor_thread = thread::spawn(move || {
         let mut last_cursor_type: Option<String> = None;
+        let mut last_window = None;
         while !cursor_thread_stop_signal.load(Ordering::Relaxed) {
             if !hooks_are_paused() {
+                let window = unsafe { GetForegroundWindow() }.0 as isize;
+                if window != 0 && last_window.replace(window).is_some_and(|previous| previous != window) {
+                    if let Ok(sender) = EVENT_TX.lock() {
+                        if let Some(sender) = sender.as_ref() {
+                            let _ = sender.send(InputEvent::WindowSwitch { t: get_elapsed_ms() });
+                        }
+                    }
+                }
                 let mut info = CURSORINFO {
                     cbSize: std::mem::size_of::<CURSORINFO>() as u32,
                     ..Default::default()
@@ -325,6 +350,7 @@ pub fn start_hooks() {
                 }
             } else {
                 last_cursor_type = None;
+                last_window = None;
             }
             thread::sleep(Duration::from_millis(16));
         }
@@ -347,6 +373,13 @@ pub fn start_hooks() {
                 None
             }
         };
+        let keyboard_hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) {
+            Ok(hook) => Some(hook),
+            Err(error) => {
+                eprintln!("Warning: failed to install typing activity hook: {error:?}");
+                None
+            }
+        };
 
         let _ = ready_tx.send(thread_id);
 
@@ -356,6 +389,9 @@ pub fn start_hooks() {
         }
 
         if let Some(hook) = m_hook {
+            let _ = UnhookWindowsHookEx(hook);
+        }
+        if let Some(hook) = keyboard_hook {
             let _ = UnhookWindowsHookEx(hook);
         }
     });
@@ -416,7 +452,7 @@ mod tests {
 
     #[test]
     fn immediate_stop_drains_events_and_next_recording_starts_clean() {
-        start_hooks();
+        start_hooks(Instant::now());
         for x in 1000..2000 {
             EVENT_TX
                 .lock()
@@ -439,7 +475,7 @@ mod tests {
                 .count(),
             1000
         );
-        start_hooks();
+        start_hooks(Instant::now());
         let events = stop_hooks();
         assert!(!events
             .iter()

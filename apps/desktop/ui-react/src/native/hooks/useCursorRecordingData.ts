@@ -9,7 +9,7 @@ interface UseCursorRecordingDataResult {
 }
 
 export function useCursorRecordingData(videoPath: string | null): UseCursorRecordingDataResult {
-  const [data, setData] = useState<CursorRecordingData | null>(null);
+  const [result, setResult] = useState<{ path: string; data: CursorRecordingData | null } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -18,7 +18,7 @@ export function useCursorRecordingData(videoPath: string | null): UseCursorRecor
 
     async function loadCursorRecordingData() {
       if (!videoPath) {
-        setData(null);
+        setResult(null);
         setLoading(false);
         setError(null);
         return;
@@ -30,11 +30,11 @@ export function useCursorRecordingData(videoPath: string | null): UseCursorRecor
       try {
         const nextData = await nativeBridgeClient.cursor.getRecordingData(videoPath);
         if (!cancelled) {
-          setData(nextData);
+          setResult({ path: videoPath, data: nextData });
         }
       } catch (nextError) {
         if (!cancelled) {
-          setData(null);
+          setResult({ path: videoPath, data: null });
           setError(
             nextError instanceof Error ? nextError.message : "Failed to load cursor recording data",
           );
@@ -54,8 +54,8 @@ export function useCursorRecordingData(videoPath: string | null): UseCursorRecor
   }, [videoPath]);
 
   return {
-    data,
-    loading,
+    data: result?.path === videoPath ? result.data : null,
+    loading: Boolean(videoPath) && (loading || result?.path !== videoPath),
     error,
   };
 }

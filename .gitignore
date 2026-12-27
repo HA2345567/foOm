@@ -47,3 +47,11 @@ target/
 .tanstack/
 apps/desktop/tauri-shell/src-tauri/binaries/
 
+# Local scratch, logs, test attachments & generated media
+.cloud-attachments/
+.freebuff/
+.vitest-attachments/
+brag-output/
+__pycache__/
+run_log.txt
+

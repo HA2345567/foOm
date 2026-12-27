@@ -1,4 +1,4 @@
-import { AlertCircle, Film, FolderOpen, Upload, X } from "lucide-react";
+import { AlertCircle, Film, FolderOpen, Upload, X } from "@/components/icons/MacIcons";
 import { useCallback, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useScopedT } from "@/contexts/I18nContext";
@@ -163,7 +163,7 @@ export function EditorEmptyState({ onVideoImported, onProjectOpened }: EditorEmp
 				</DialogContent>
 			</Dialog>
 
-			<div className="relative flex flex-col items-center gap-8 px-6 text-center">
+			<div className="studio-welcome relative flex flex-col items-center gap-8 px-6 text-center">
 				<div className="flex flex-col items-center gap-4">
 					<img
 						src="/logo.png"
@@ -186,7 +186,7 @@ export function EditorEmptyState({ onVideoImported, onProjectOpened }: EditorEmp
 				</div>
 
 				{/* Actions */}
-				<div className="flex flex-col gap-3 w-full max-w-xs">
+				<div className="studio-welcome-actions flex flex-col gap-3 w-full max-w-xs">
 					<button
 						type="button"
 						onClick={handleImportVideo}

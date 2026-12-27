@@ -7,7 +7,9 @@ import {
 } from "@/components/video-editor/editorDefaults";
 import type {
   AnnotationRegion,
+  CameraLayoutRegion,
   CropRegion,
+  Rotation3DPreset,
   SpeedRegion,
   TrimRegion,
   WebcamLayoutPreset,
@@ -16,7 +18,7 @@ import type {
   WebcamSizePreset,
   ZoomRegion,
 } from "@/components/video-editor/types";
-import { DEFAULT_CROP_REGION } from "@/components/video-editor/types";
+import { DEFAULT_CROP_REGION, DEFAULT_WEBCAM_REACTIVE_ZOOM } from "@/components/video-editor/types";
 import type { AspectRatio } from "@/utils/aspectRatioUtils";
 
 // Undoable state — selection IDs are intentionally excluded (undoing a
@@ -26,6 +28,7 @@ export interface EditorState {
   trimRegions: TrimRegion[];
   speedRegions: SpeedRegion[];
   annotationRegions: AnnotationRegion[];
+  cameraLayoutRegions: CameraLayoutRegion[];
   cropRegion: CropRegion;
   wallpaper: string;
   shadowIntensity: number;
@@ -40,10 +43,16 @@ export interface EditorState {
   webcamSizePreset: WebcamSizePreset;
   webcamPosition: WebcamPosition | null;
   autoZoomEnabled: boolean;
+  motionPreset: "calm" | "balanced" | "energetic";
+  deletedMotionAnchors: number[];
   autoFocusAll: boolean;
   showTrimWaveform: boolean;
   webcamMirrored: boolean;
   webcamReactiveZoom: boolean;
+  webcamColorGrading?: import("@/components/video-editor/types").WebcamColorGrading;
+  webcamFaceTrack?: import("@/lib/cameraFaceTrack").CameraFaceSample[];
+  threeDRotationPreset?: Rotation3DPreset | null;
+  threeDReflection?: number;
 }
 
 export const INITIAL_EDITOR_STATE: EditorState = {
@@ -51,6 +60,7 @@ export const INITIAL_EDITOR_STATE: EditorState = {
   trimRegions: [],
   speedRegions: [],
   annotationRegions: [],
+  cameraLayoutRegions: [],
   cropRegion: DEFAULT_CROP_REGION,
   wallpaper: DEFAULT_EDITOR_LAYOUT_SETTINGS.wallpaper,
   shadowIntensity: DEFAULT_EDITOR_APPEARANCE_SETTINGS.shadowIntensity,
@@ -64,10 +74,15 @@ export const INITIAL_EDITOR_STATE: EditorState = {
   webcamSizePreset: DEFAULT_WEBCAM_SETTINGS.sizePreset,
   webcamPosition: DEFAULT_WEBCAM_SETTINGS.position,
   autoZoomEnabled: true,
+  motionPreset: "balanced",
+  deletedMotionAnchors: [],
   autoFocusAll: false,
   showTrimWaveform: true,
   webcamMirrored: false,
-  webcamReactiveZoom: false,
+  webcamReactiveZoom: DEFAULT_WEBCAM_REACTIVE_ZOOM,
+  webcamColorGrading: { brightness: 1, contrast: 1, saturation: 1 },
+  threeDRotationPreset: null,
+  threeDReflection: 0,
 };
 
 type StateUpdate = Partial<EditorState> | ((prev: EditorState) => Partial<EditorState>);

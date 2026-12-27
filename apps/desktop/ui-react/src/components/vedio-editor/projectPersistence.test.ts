@@ -1,15 +1,37 @@
 import { describe, expect, it } from "vitest";
 import {
+	clearRecoverySnapshot,
 	createProjectData,
 	createProjectSnapshot,
 	hasProjectUnsavedChanges,
+	loadRecoverySnapshot,
 	normalizeProjectEditor,
 	PROJECT_VERSION,
 	resolveProjectMedia,
+	saveRecoverySnapshot,
 	validateProjectData,
 } from "./projectPersistence";
 
 describe("projectPersistence media compatibility", () => {
+  it("round-trips camera face framing and appearance with the project", () => {
+    const camera = { webcamFaceTrack: [{ timeMs: 0, cx: .25, cy: .4 }, { timeMs: 1000, cx: .65, cy: .4 }],
+      webcamColorGrading: { brightness: 1.2, contrast: .9, saturation: 1.1 } };
+    const saved = createProjectData({ screenVideoPath: "C:/recordings/demo.mp4" }, camera);
+    const reopened = normalizeProjectEditor(JSON.parse(JSON.stringify(saved)).editor);
+    expect(reopened.webcamFaceTrack).toEqual(camera.webcamFaceTrack);
+    expect(reopened.webcamColorGrading).toEqual(camera.webcamColorGrading);
+    const invalid = normalizeProjectEditor({ webcamFaceTrack: [{ timeMs: -10, cx: 3, cy: -.2 }],
+      webcamColorGrading: { brightness: 9, contrast: .1, saturation: -2 } });
+    expect(invalid.webcamFaceTrack).toEqual([{ timeMs: 0, cx: 1, cy: 0 }]);
+    expect(invalid.webcamColorGrading).toEqual({ brightness: 1.5, contrast: .5, saturation: 0 });
+  });
+  it("preserves generated zoom anchoring and custom magnification after reopening", () => {
+    const zoomRegions = [{ id: "zoom-auto", startMs: 1000, endMs: 4000,
+      depth: 3 as const, focus: { cx: 0.4, cy: 0.6 }, focusMode: "auto" as const,
+      source: "auto" as const, customScale: 2.35, followCursor: false, anchorTimeMs: 1500 }];
+    const saved = createProjectData({ screenVideoPath: "C:/recordings/demo.mp4" }, { zoomRegions });
+    expect(normalizeProjectEditor(JSON.parse(JSON.stringify(saved)).editor).zoomRegions).toEqual(zoomRegions);
+  });
   it("enables reactive webcam sizing for new and legacy editor state while preserving explicit choices", () => {
     expect(normalizeProjectEditor({}).webcamReactiveZoom).toBe(true);
     expect(normalizeProjectEditor({ webcamReactiveZoom: false }).webcamReactiveZoom).toBe(false);
@@ -316,4 +338,44 @@ describe("wallpaper legacy normalization", () => {
 		});
 		expect(normalized.wallpaper).toBe("/wallp/01.jpg");
 	});
+});
+
+it("preserves camera cutout, fullscreen camera, and timeline cameraLayoutRegions", () => {
+  expect(normalizeProjectEditor({ webcamLayoutPreset: "camera-cutout" }).webcamLayoutPreset).toBe("camera-cutout");
+  expect(normalizeProjectEditor({ webcamLayoutPreset: "camera-only" }).webcamLayoutPreset).toBe("camera-only");
+  const withRegions = normalizeProjectEditor({
+    cameraLayoutRegions: [
+      { id: "cl-1", startMs: 1000, endMs: 4000, layoutPreset: "camera-cutout" },
+      { id: "cl-2", startMs: 4000, endMs: 8000, layoutPreset: "split-screen", webcamSizePreset: 30 },
+    ],
+  });
+  expect(withRegions.cameraLayoutRegions).toHaveLength(2);
+  expect(withRegions.cameraLayoutRegions?.[0].layoutPreset).toBe("camera-cutout");
+  for (const preset of ["screen-left-webcam-right", "webcam-left-screen-right", "webcam-top-screen-bottom", "screen-top-webcam-bottom", "split-screen", "camera-cutout"] as const) {
+    const saved = createProjectData({ screenVideoPath: "C:/screen.mp4", webcamVideoPath: "C:/camera.webm" }, { webcamLayoutPreset: preset, webcamSizePreset: 36 });
+    expect(normalizeProjectEditor(JSON.parse(JSON.stringify(saved)).editor)).toMatchObject({ webcamLayoutPreset: preset, webcamSizePreset: 36 });
+  }
+});
+
+it("saves, loads, filters by source path, and clears recovery snapshots", () => {
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    },
+  });
+
+  clearRecoverySnapshot();
+  expect(loadRecoverySnapshot()).toBeNull();
+
+  const project = createProjectData({ screenVideoPath: "C:/demo/take.mp4" }, { padding: 32 });
+  expect(saveRecoverySnapshot(project)).toBe(true);
+  expect(loadRecoverySnapshot("C:/demo/take.mp4")?.project.editor.padding).toBe(32);
+  expect(loadRecoverySnapshot("C:/demo/other.mp4")).toBeNull();
+
+  clearRecoverySnapshot();
+  expect(loadRecoverySnapshot()).toBeNull();
 });

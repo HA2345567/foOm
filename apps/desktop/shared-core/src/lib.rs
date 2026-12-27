@@ -194,6 +194,10 @@ pub struct ProjectMediaReferences {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum InputEvent {
+    #[serde(rename = "typing")]
+    Typing { t: u64 },
+    #[serde(rename = "window_switch")]
+    WindowSwitch { t: u64 },
     #[serde(rename = "move")]
     MouseMove { x: i32, y: i32, t: u64 },
     #[serde(rename = "click_down")]

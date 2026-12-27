@@ -53,7 +53,7 @@ fn hide_subprocess_window(command: &mut Command) -> &mut Command {
 }
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetShellWindow, GetWindowRect, IsIconic, IsWindowVisible,
+    EnumWindows, GetForegroundWindow, GetShellWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETTEXT,
 };
 
@@ -87,6 +87,7 @@ struct ActiveCapture {
     loopback: Option<crate::loopback::LoopbackCapture>,
     _session: GraphicsCaptureSession,
     frame_pool: Direct3D11CaptureFramePool,
+    frame_arrived_token: windows::Foundation::EventRegistrationToken,
     _capture_context: Arc<Mutex<CaptureContext>>,
     ffmpeg_process: Child,
     project_id: String,
@@ -128,13 +129,31 @@ struct CaptureContext {
 fn close_capture_producer_async(
     session: GraphicsCaptureSession,
     frame_pool: Direct3D11CaptureFramePool,
-) {
-    let _ = std::thread::Builder::new()
+    capture_context: Arc<Mutex<CaptureContext>>,
+    frame_arrived_token: windows::Foundation::EventRegistrationToken,
+) -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
         .name("foom-wgc-close".to_string())
         .spawn(move || {
+            let co_init = unsafe {
+                windows::Win32::System::Com::CoInitializeEx(
+                    None,
+                    windows::Win32::System::Com::COINIT_MULTITHREADED,
+                )
+            };
+            let _ = frame_pool.RemoveFrameArrived(frame_arrived_token);
             let _ = session.Close();
             let _ = frame_pool.Close();
-        });
+            drop(session);
+            drop(frame_pool);
+            drop(capture_context);
+            if co_init.is_ok() {
+                unsafe {
+                    windows::Win32::System::Com::CoUninitialize();
+                }
+            }
+        })
+        .ok()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -544,6 +563,11 @@ fn enumerate_capture_sources_internal(
     }
 
     unsafe extern "system" fn window_cb(hwnd: HWND, data: LPARAM) -> BOOL {
+        let mut process_id = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut process_id));
+        if process_id == std::process::id() {
+            return true.into();
+        }
         let sources = &mut *(data.0 as *mut Vec<CaptureSource>);
         if let (Some(rect), Some(title)) = (visible_window_rect(hwnd), window_title(hwnd)) {
             let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
@@ -677,46 +701,90 @@ pub(crate) fn probe_video_duration_ms(ffmpeg_bin: &str, video_path: &str) -> Opt
     parse_ffmpeg_duration_ms(&stderr)
 }
 
-fn retime_slow_capture(
+fn normalize_capture_timestamps(
     ffmpeg_bin: &str,
     video_path: &str,
     wall_duration_ms: i64,
     video_duration_ms: i64,
 ) -> i64 {
-    if wall_duration_ms <= 0
-        || video_duration_ms <= 0
-        || wall_duration_ms <= video_duration_ms * 105 / 100
-    {
+    if wall_duration_ms <= 0 || video_duration_ms <= 0 {
         return video_duration_ms;
     }
-    let scale = wall_duration_ms as f64 / video_duration_ms as f64;
-    let staged = format!("{video_path}.retimed.mp4");
-    let backup = format!("{video_path}.before-retime.mp4");
+    // Raw desktop capture can arrive slower than real time. Repair its media
+    // clock without encoding the frames again. Scale PTS, DTS AND packet
+    // duration together in the existing high-resolution track timebase.
+    // Do not force an output frame rate on this path: that can collapse DTS
+    // values and cause Chromium MEDIA_ELEMENT_ERROR failures.
+    let scale = if wall_duration_ms > video_duration_ms * 105 / 100 {
+        wall_duration_ms as f64 / video_duration_ms as f64
+    } else {
+        1.0
+    };
+    let staged = format!("{video_path}.normalized.mp4");
+    let backup = format!("{video_path}.before-normalize.mp4");
+    let normalization_started = Instant::now();
     let mut command = Command::new(ffmpeg_bin);
-    let status = hide_subprocess_window(&mut command)
+    let expected_duration = (video_duration_ms as f64 * scale).round() as i64;
+    let tolerance = (wall_duration_ms / 20).max(100);
+    let remux_status = hide_subprocess_window(&mut command)
+            .args([
+                "-hide_banner", "-v", "error", "-i", video_path,
+                "-map", "0:v:0", "-c:v", "copy",
+                "-bsf:v", &format!("setts=pts=PTS*{scale:.9}:dts=DTS*{scale:.9}:duration=DURATION*{scale:.9}"),
+                "-video_track_timescale", "60000", "-movflags", "+faststart",
+                "-y", &staged,
+            ])
+            .status();
+    let remux_duration = probe_video_duration_ms(ffmpeg_bin, &staged).unwrap_or(0);
+    let remux_ok = matches!(&remux_status, Ok(status) if status.success())
+        && remux_duration > 0 && (remux_duration - expected_duration).abs() <= tolerance;
+    let (status, staged_duration) = if remux_ok {
+        (remux_status, remux_duration)
+    } else {
+        // Compatibility fallback for FFmpeg builds without setts or damaged
+        // input. The original remains untouched until a valid staged file exists.
+        let mut command = Command::new(ffmpeg_bin);
+        let status =
+        hide_subprocess_window(&mut command)
         .args([
+            "-hide_banner",
             "-v",
             "error",
-            "-itsscale",
-            &format!("{scale:.9}"),
             "-i",
             video_path,
             "-map",
             "0:v:0",
+            "-vf",
+            &format!("setpts=(PTS-STARTPTS)*{scale:.9},fps=60,pad=ceil(iw/2)*2:ceil(ih/2)*2"),
             "-c:v",
-            "copy",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-tune",
+            "zerolatency",
+            "-pix_fmt",
+            "yuv420p",
+            "-r",
+            "60",
+            "-fps_mode",
+            "cfr",
+            "-video_track_timescale",
+            "60000",
             "-movflags",
             "+faststart",
             "-y",
             &staged,
         ])
         .status();
-    let staged_duration = probe_video_duration_ms(ffmpeg_bin, &staged).unwrap_or(0);
+        let duration = probe_video_duration_ms(ffmpeg_bin, &staged).unwrap_or(0);
+        (status, duration)
+    };
     if !matches!(status, Ok(status) if status.success())
-        || (staged_duration - wall_duration_ms).abs() > wall_duration_ms / 20
+        || staged_duration <= 0
+        || (staged_duration - expected_duration).abs() > tolerance
     {
         let _ = fs::remove_file(&staged);
-        eprintln!("Could not correct capture timestamps; preserving original video");
+        eprintln!("Could not normalize capture timestamps; preserving original video");
         return video_duration_ms;
     }
     if fs::rename(video_path, &backup).is_err() {
@@ -725,10 +793,11 @@ fn retime_slow_capture(
     }
     if let Err(error) = fs::rename(&staged, video_path) {
         let _ = fs::rename(&backup, video_path);
-        eprintln!("Could not replace retimed capture: {error}");
+        eprintln!("Could not replace normalized capture: {error}");
         return video_duration_ms;
     }
     let _ = fs::remove_file(&backup);
+    println!("Capture container finalized in {:?} (timing repair: {}, stream copy: {})", normalization_started.elapsed(), scale != 1.0, remux_ok);
     staged_duration
 }
 
@@ -1091,7 +1160,7 @@ pub fn start_capture(options: Option<CaptureOptions>) -> Result<String, String> 
     let latest_frame_clone = latest_frame.clone();
 
     // Attach Frame Handler
-    if let Err(e) = frame_pool.FrameArrived(&TypedEventHandler::new(
+    let frame_arrived_token = match frame_pool.FrameArrived(&TypedEventHandler::new(
         move |pool: &Option<Direct3D11CaptureFramePool>,
               _args: &Option<windows::core::IInspectable>| {
             if let Some(pool) = pool {
@@ -1199,12 +1268,15 @@ pub fn start_capture(options: Option<CaptureOptions>) -> Result<String, String> 
             Ok(())
         },
     )) {
-        drop(ffmpeg_stdin);
-        let _ = ffmpeg_process.kill();
-        let _ = ffmpeg_process.wait();
-        let _ = fs::remove_file(&video_path);
-        return Err(format!("Failed to attach capture frame callback: {e:?}"));
-    }
+        Ok(token) => token,
+        Err(e) => {
+            drop(ffmpeg_stdin);
+            let _ = ffmpeg_process.kill();
+            let _ = ffmpeg_process.wait();
+            let _ = fs::remove_file(&video_path);
+            return Err(format!("Failed to attach capture frame callback: {e:?}"));
+        }
+    };
 
     // Spawn 60Hz publisher thread to solve VFR -> CFR mismatch
     let pub_latest_frame = latest_frame.clone();
@@ -1283,7 +1355,7 @@ pub fn start_capture(options: Option<CaptureOptions>) -> Result<String, String> 
         match crate::loopback::LoopbackCapture::start(
             rec_dir.join(format!("{}_system.wav", project_id)),
             publisher_paused.clone(),
-            recording_clock,
+            recording_clock.clone(),
         ) {
             Ok(loopback) => Some(loopback),
             Err(error) => {
@@ -1350,11 +1422,32 @@ pub fn start_capture(options: Option<CaptureOptions>) -> Result<String, String> 
         return Err(format!("Failed to start capture session: {e:?}"));
     }
 
+    // Wait briefly for WGC's first frame so `start_time` and the 60Hz CFR
+    // publisher begin together instead of losing warmup latency on short clips.
+    {
+        let (frame_lock, frame_cv) = &*latest_frame;
+        if let Ok(mut latest) = frame_lock.lock() {
+            let deadline = Instant::now() + Duration::from_millis(1500);
+            while !latest.ready {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let (guard, timeout) = frame_cv.wait_timeout(latest, remaining).unwrap();
+                latest = guard;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+        }
+    }
+
     let started_project_id = project_id.clone();
+    let start_time = recording_clock.lock().unwrap().unwrap_or_else(Instant::now);
     *active = Some(ActiveCapture {
         loopback,
         _session: session,
         frame_pool,
+        frame_arrived_token,
         _capture_context: capture_context,
         ffmpeg_process,
         project_id,
@@ -1367,7 +1460,7 @@ pub fn start_capture(options: Option<CaptureOptions>) -> Result<String, String> 
         height,
         cursor_enabled,
         source_metadata: metadata_source,
-        start_time: Instant::now(),
+        start_time,
         pause_started: None,
         pause_started_active_ms: None,
         paused_total: Duration::ZERO,
@@ -1378,7 +1471,7 @@ pub fn start_capture(options: Option<CaptureOptions>) -> Result<String, String> 
         publisher_thread: Some(publisher_thread),
     });
 
-    hooks::start_hooks();
+    hooks::start_hooks(start_time);
     Ok(started_project_id)
 }
 
@@ -1543,7 +1636,12 @@ pub fn cancel_capture_session(project_id: &str) -> Result<(), String> {
     cap.publisher_running
         .store(false, std::sync::atomic::Ordering::SeqCst);
     let _ = cap.ffmpeg_process.kill();
-    close_capture_producer_async(cap._session.clone(), cap.frame_pool.clone());
+    let _ = close_capture_producer_async(
+        cap._session.clone(),
+        cap.frame_pool.clone(),
+        cap._capture_context.clone(),
+        cap.frame_arrived_token,
+    );
     if let Some(handle) = cap.publisher_thread.take() {
         let _ = handle.join();
     }
@@ -1664,7 +1762,12 @@ pub fn stop_capture_session(
         // ownership of both COM objects until callbacks drain.
         cap.publisher_running
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        close_capture_producer_async(cap._session.clone(), cap.frame_pool.clone());
+        close_capture_producer_async(
+            cap._session.clone(),
+            cap.frame_pool.clone(),
+            cap._capture_context.clone(),
+            cap.frame_arrived_token,
+        );
 
         // Stop and wait for publisher thread. Dropping its stdin closes FFmpeg's
         // rawvideo input so the MP4 trailer can be written before editor routing.
@@ -1728,7 +1831,7 @@ pub fn stop_capture_session(
         let encoded_duration =
             probe_video_duration_ms(&ffmpeg_bin, &cap.video_path).unwrap_or(elapsed);
         let media_duration =
-            retime_slow_capture(&ffmpeg_bin, &cap.video_path, elapsed, encoded_duration);
+            normalize_capture_timestamps(&ffmpeg_bin, &cap.video_path, elapsed, encoded_duration);
         let created_at = chrono::Local::now().to_rfc3339();
 
         // Register the finalized raw recording before audio muxing or webcam
@@ -1817,7 +1920,10 @@ pub fn stop_capture_session(
                 if let Err(error) = fs::rename(&temp_video_path, &cap.video_path) {
                     eprintln!("Failed to replace recording with mixed audio: {error}");
                 } else {
-                    let _ = fs::remove_file(&mic_audio_path);
+                    // Streamed tracks are referenced by micTrack metadata.
+                    if !cap.sidecar_tracks.contains_key("mic") {
+                        let _ = fs::remove_file(&mic_audio_path);
+                    }
                 }
             } else {
                 println!("ffmpeg microphone/system-audio muxing failed");
