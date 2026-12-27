@@ -1,8 +1,10 @@
 import { Download, Film, Image, Loader2, X } from "@/components/icons/MacIcons";
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useScopedT } from "@/contexts/I18nContext";
 import { MP4_EXPORT_PRESETS } from '@/lib/exporter/mp4ExportSettings';
+import { getShareEndpoint, setShareEndpoint, uploadShareableVideo } from "@/lib/shareLink";
 import { cn } from "@/lib/utils";
 import type { ExportFormat, ExportProgress, ExportQuality } from "@/lib/exporter";
 
@@ -20,6 +22,7 @@ interface ExportDialogProps {
   onExportQualityChange?: (quality: ExportQuality) => void;
   onStartExport?: () => void;
   exportedFilePath?: string;
+  exportedBlob?: Blob | null;
   onShowInFolder?: () => void;
 }
 
@@ -39,8 +42,12 @@ export function ExportDialog({
   onExportQualityChange,
   onStartExport,
   exportedFilePath,
+  exportedBlob,
   onShowInFolder,
 }: ExportDialogProps) {
+  const [isUploadingShare, setIsUploadingShare] = useState(false);
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [shareEndpointDraft, setShareEndpointDraft] = useState(() => getShareEndpoint() ?? "");
   const t = useScopedT("dialogs");
   const [showSuccess, setShowSuccess] = useState(false);
 
@@ -369,10 +376,90 @@ export function ExportDialog({
         )}
 
         {showSuccess && (
-          <div className="text-center py-4 animate-in zoom-in-95">
+          <div className="space-y-3 py-3 text-center animate-in zoom-in-95">
             <p className="text-lg text-slate-200 font-medium">
               {t("export.savedSuccessfully", { format: formatLabel })}
             </p>
+            <div className="flex items-center justify-center gap-2">
+              {exportedFilePath && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(exportedFilePath).then(
+                      () => toast.success("Copied file path"),
+                      () => toast.error("Could not copy file path"),
+                    );
+                  }}
+                >
+                  Copy path
+                </Button>
+              )}
+              {onShowInFolder && (
+                <Button type="button" size="sm" variant="outline" onClick={onShowInFolder}>
+                  Show in folder
+                </Button>
+              )}
+            </div>
+            <div className="rounded-lg border border-white/10 bg-white/[0.03] p-2.5 text-left">
+              <label className="mb-1 block text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                Share link upload endpoint (optional)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="url"
+                  value={shareEndpointDraft}
+                  onChange={(e) => setShareEndpointDraft(e.target.value)}
+                  placeholder="https://your-server.example/upload"
+                  onBlur={(e) => {
+                    try {
+                      setShareEndpoint(e.target.value);
+                      if (e.target.value.trim()) {
+                        toast.success("Saved share endpoint");
+                      }
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : "Invalid endpoint URL");
+                    }
+                  }}
+                  className="h-8 min-w-0 flex-1 rounded-md border border-white/10 bg-black/30 px-2 text-xs text-slate-200 placeholder:text-slate-500 outline-none focus:border-white/30"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!exportedBlob || isUploadingShare}
+                  onClick={async () => {
+                    if (!exportedBlob) return;
+                    setIsUploadingShare(true);
+                    try {
+                      const fileName = exportedFilePath?.split(/[/\\]/).pop() || `export.${exportFormat}`;
+                      const result = await uploadShareableVideo(exportedBlob, fileName, {
+                        endpoint: shareEndpointDraft.trim() || undefined,
+                      });
+                      setShareUrl(result.shareUrl);
+                      await navigator.clipboard?.writeText(result.shareUrl).catch(() => {});
+                      toast.success("Uploaded & copied share link!");
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : "Share upload failed");
+                    } finally {
+                      setIsUploadingShare(false);
+                    }
+                  }}
+                  className="h-8 shrink-0 px-2.5 text-xs"
+                >
+                  {isUploadingShare ? "Uploading…" : "Upload & Copy"}
+                </Button>
+              </div>
+              {shareUrl ? (
+                <p className="mt-1.5 truncate text-[11px] text-emerald-400">
+                  Link copied: <a href={shareUrl} target="_blank" rel="noreferrer" className="underline">{shareUrl}</a>
+                </p>
+              ) : (
+                <p className="mt-1 text-[10px] text-slate-500">
+                  Configure an http(s) upload server returning <code>{`{ "shareUrl": "..." }`}</code> to enable instant cloud sharing.
+                </p>
+              )}
+            </div>
           </div>
         )}
       </div>

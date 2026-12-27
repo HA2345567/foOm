@@ -99,6 +99,7 @@ import {
 } from "@/utils/aspectRatioUtils";
 import { EditorEmptyState } from "./EditorEmptyState";
 import { ExportDialog } from "./ExportDialog";
+import { StylePresetsMenu } from "./StylePresetsMenu";
 import {
   DEFAULT_CURSOR_SETTINGS,
   DEFAULT_EXPORT_SETTINGS,
@@ -369,6 +370,8 @@ export default function VideoEditor() {
   const [noiseReductionAmount, setNoiseReductionAmount] = useState(
     DEFAULT_EXPORT_SETTINGS.noiseReduction.amount,
   );
+  const [noiseReductionMode, setNoiseReductionMode] = useState<"standard" | "vocal-focus">("standard");
+  const [lastExportedBlob, setLastExportedBlob] = useState<Blob | null>(null);
   const [exportedFilePath, setExportedFilePath] = useState<string | null>(null);
 
   const [lastSavedSnapshot, setLastSavedSnapshot] = useState<string | null>(null);
@@ -2378,6 +2381,7 @@ export default function VideoEditor() {
           const result = await gifExporter.export();
 
           if (result.success && result.blob) {
+            setLastExportedBlob(result.blob);
             const arrayBuffer = await result.blob.arrayBuffer();
 
             if (result.warnings) {
@@ -2481,6 +2485,7 @@ export default function VideoEditor() {
             noiseReduction: {
               enabled: noiseReductionEnabled,
               amount: noiseReductionAmount,
+              mode: noiseReductionMode,
             },
             onProgress: (progress: ExportProgress) => {
               setExportProgress(progress);
@@ -2491,6 +2496,7 @@ export default function VideoEditor() {
           const result = await exporter.export();
 
           if (result.success && result.blob) {
+            setLastExportedBlob(result.blob);
             const arrayBuffer = await result.blob.arrayBuffer();
 
             if (result.warnings) {
@@ -3122,6 +3128,26 @@ export default function VideoEditor() {
               )}
             </PopoverContent>
           </Popover>
+          <StylePresetsMenu
+            currentStyle={{
+              wallpaper,
+              padding,
+              borderRadius,
+              shadowIntensity,
+              showBlur,
+              motionBlurAmount,
+              aspectRatio,
+              motionPreset,
+              threeDRotationPreset,
+              threeDReflection,
+            }}
+            onApplyPreset={(preset) => {
+              pushState((prev) => ({
+                ...prev,
+                ...preset.style,
+              }));
+            }}
+          />
           <div className="studio-document-label">
             {isEditingTitle ? (
               <input
@@ -3969,6 +3995,8 @@ export default function VideoEditor() {
                       onNoiseReductionEnabledChange={setNoiseReductionEnabled}
                       noiseReductionAmount={noiseReductionAmount}
                       onNoiseReductionAmountChange={setNoiseReductionAmount}
+                      noiseReductionMode={noiseReductionMode}
+                      onNoiseReductionModeChange={setNoiseReductionMode}
                       onAddZoom={handleAddZoom}
                       loupeRegions={loupeRegions}
                       selectedLoupeId={selectedLoupeId}
@@ -4152,7 +4180,7 @@ export default function VideoEditor() {
 
       <SoundtrackPreview video={videoPlaybackRef.current?.video ?? null} track={soundtrack} />
       {isAutoCaptioning && <Button className="fixed bottom-5 left-5 z-50" variant="secondary" onClick={() => captionAbortRef.current?.abort()}>Cancel captions</Button>}
-      <NoiseReductionPreview video={videoPlaybackRef.current?.video ?? null} enabled={noiseReductionEnabled} amount={noiseReductionAmount} />
+      <NoiseReductionPreview video={videoPlaybackRef.current?.video ?? null} enabled={noiseReductionEnabled} amount={noiseReductionAmount} mode={noiseReductionMode} />
       <ExportDialog
         isOpen={showExportDialog}
         onClose={() => setShowExportDialog(false)}
@@ -4167,6 +4195,7 @@ export default function VideoEditor() {
         onExportQualityChange={setExportQuality}
         onStartExport={handleStartExport}
         exportedFilePath={exportedFilePath || undefined}
+        exportedBlob={lastExportedBlob}
         onShowInFolder={
           exportedFilePath ? () => void handleShowExportedFile(exportedFilePath) : undefined
         }
