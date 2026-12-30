@@ -1,9 +1,9 @@
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import { DownloadButton } from "./DownloadButton";
 import { BackgroundStars } from "./BackgroundStars";
-import { Apple, MonitorDown } from "lucide-react";
 
 export function HeroSection() {
+  const reduceMotion = useReducedMotion();
   return (
     <section
       id="download"
@@ -62,16 +62,6 @@ export function HeroSection() {
             speed="4s"
           />
         </motion.div>
-        <div className="mt-4 flex flex-wrap justify-center gap-3" aria-label="More desktop platforms">
-          <span className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-4 py-2 text-sm font-semibold text-zinc-400" aria-label="macOS support coming soon">
-            <Apple className="h-4 w-4" aria-hidden="true" />
-            macOS <span className="text-emerald-300">Coming soon</span>
-          </span>
-          <span className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-4 py-2 text-sm font-semibold text-zinc-400" aria-label="Linux support coming soon">
-            <MonitorDown className="h-4 w-4" aria-hidden="true" />
-            Linux <span className="text-emerald-300">Coming soon</span>
-          </span>
-        </div>
         <p className="mt-2 text-xs text-zinc-400">The native recorder is currently available for Windows only.</p>
       </div>
 
@@ -85,14 +75,15 @@ export function HeroSection() {
         >
           {/* Auto-Playing Demo Video */}
           <video
-            autoPlay
+            autoPlay={!reduceMotion}
+            controls
+            aria-label="foOom recording demo"
             loop
             muted
             playsInline
             className="w-full h-full object-cover"
           >
             <source src="/foom-demovedio.mp4" type="video/mp4" />
-            <source src="https://assets.mixkit.co/videos/preview/mixkit-computer-screen-with-code-being-typed-42352-large.mp4" type="video/mp4" />
           </video>
         </motion.div>
       </div>
