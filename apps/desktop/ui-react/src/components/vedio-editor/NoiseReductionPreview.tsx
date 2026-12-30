@@ -7,7 +7,7 @@ import { createVoiceCleanupGraph, type VoiceCleanupSettings } from "@/lib/voiceC
 let previewContext: AudioContext | undefined;
 const routes = new WeakMap<HTMLVideoElement, ReturnType<typeof createVoiceCleanupGraph>>();
 
-export function NoiseReductionPreview({ video, enabled, amount }: {
+export function NoiseReductionPreview({ video, enabled, amount, mode = "standard" }: {
 	video: HTMLVideoElement | null;
 } & VoiceCleanupSettings) {
 	useEffect(() => {
@@ -27,7 +27,7 @@ export function NoiseReductionPreview({ video, enabled, amount }: {
 					route.output.connect(previewContext.destination);
 					routes.set(video, route);
 				}
-				route.update({ enabled, amount });
+				route.update({ enabled, amount, mode });
 			} catch (error) {
 				if (!disposed && !warned) {
 					warned = true;
@@ -40,8 +40,8 @@ export function NoiseReductionPreview({ video, enabled, amount }: {
 		return () => {
 			disposed = true;
 			video.removeEventListener("play", apply);
-			routes.get(video)?.update({ enabled: false, amount: 0 });
+			routes.get(video)?.update({ enabled: false, amount: 0, mode });
 		};
-	}, [video, enabled, amount]);
+	}, [video, enabled, amount, mode]);
 	return null;
 }

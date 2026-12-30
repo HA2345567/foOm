@@ -1,5 +1,6 @@
 import type { Soundtrack } from "@/lib/soundtrack";
-import { detectFillerCaptions, transcriptSelectionToCuts } from "@/lib/captionExport";
+import { detectFillerCaptions, transcriptSelectionToCuts, captionsToVtt } from "@/lib/captionExport";
+import { CAPTION_TEMPLATES } from "@/lib/captionTemplates";
 import { detectSensitiveTextFindings } from "@/lib/privacyReview";
 import { MP4_EXPORT_PRESETS } from "@/lib/exporter/mp4ExportSettings";
 import type { PaddingEdges } from "@/lib/canvasPadding";
@@ -306,6 +307,8 @@ interface SettingsPanelProps {
   onTrimWaveformChange?: (show: boolean) => void;
   noiseReductionAmount?: number;
   onNoiseReductionAmountChange?: (amount: number) => void;
+  noiseReductionMode?: "standard" | "vocal-focus";
+  onNoiseReductionModeChange?: (mode: "standard" | "vocal-focus") => void;
   gifFrameRate?: GifFrameRate;
   onGifFrameRateChange?: (rate: GifFrameRate) => void;
   gifLoop?: boolean;
@@ -522,6 +525,8 @@ export function SettingsPanel({
   onTrimWaveformChange,
   noiseReductionAmount = DEFAULT_EXPORT_SETTINGS.noiseReduction.amount,
   onNoiseReductionAmountChange,
+  noiseReductionMode = "standard",
+  onNoiseReductionModeChange,
   gifFrameRate = DEFAULT_GIF_SETTINGS.frameRate,
   onGifFrameRateChange,
   gifLoop = DEFAULT_GIF_SETTINGS.loop,
@@ -2128,12 +2133,64 @@ export function SettingsPanel({
                           Privacy review
                         </Button>
                         <Button size="sm" variant="outline" onClick={onExportCaptions} disabled={!videoElement || !annotationRegions.some(region => region.type === "text")}>Export SRT</Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!videoElement || !annotationRegions.some(region => region.type === "text")}
+                          onClick={() => {
+                            const segments = annotationRegions
+                              .filter(r => r.type === "text")
+                              .map(r => ({
+                                startSec: r.startMs / 1000,
+                                endSec: r.endMs / 1000,
+                                text: r.textContent || r.content || "",
+                              }));
+                            const vtt = captionsToVtt(segments);
+                            if (!vtt) {
+                              toast.error("No captions to export.");
+                              return;
+                            }
+                            const blob = new Blob([vtt], { type: "text/vtt;charset=utf-8" });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = "captions.vtt";
+                            a.click();
+                            URL.revokeObjectURL(url);
+                            toast.success("Exported captions.vtt");
+                          }}
+                        >
+                          VTT
+                        </Button>
                       </div>
                     </div>
                     <p className="text-[11px] text-slate-400">Add a caption at the playhead or generate captions from the recording.</p>
                     <div className="grid grid-cols-2 gap-2">
                       <Button size="sm" onClick={onAddCaption} disabled={!videoElement}>Add caption</Button>
                       <Button size="sm" variant="outline" onClick={onGenerateCaptions} disabled={!videoElement || isGeneratingCaptions}>{isGeneratingCaptions ? "Generating…" : "Auto captions"}</Button>
+                    </div>
+                  </div>
+                  <div className="foom-inspector-card space-y-2">
+                    <h3 className="text-[10px] uppercase tracking-wider text-slate-400">Caption style templates</h3>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {CAPTION_TEMPLATES.map((template) => (
+                        <button
+                          key={template.id}
+                          type="button"
+                          disabled={!onAnnotationStyleChange || !annotationRegions.some(r => r.type === "text")}
+                          onClick={() => {
+                            const targets = annotationRegions.filter(r => r.type === "text");
+                            targets.forEach((region) => {
+                              onAnnotationStyleChange?.(region.id, template.style);
+                            });
+                            toast.success(`Applied "${template.label}" style to ${targets.length} caption${targets.length === 1 ? "" : "s"}`);
+                          }}
+                          className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-1.5 text-left transition-colors hover:border-[#b6a5ff]/40 hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <div className="text-[11px] font-semibold text-slate-100">{template.label}</div>
+                          <div className="truncate text-[10px] text-slate-400">{template.description}</div>
+                        </button>
+                      ))}
                     </div>
                   </div>
                   <div className="foom-inspector-card space-y-2">
@@ -2304,6 +2361,28 @@ export function SettingsPanel({
                         disabled={!noiseReductionEnabled}
                         className="w-full [&_[role=slider]]:bg-[#D4D4D8] [&_[role=slider]]:border-[#D4D4D8] [&_[role=slider]]:h-3 [&_[role=slider]]:w-3"
                       />
+                    </div>
+                    <div className="space-y-1.5">
+                      <span className="text-[10px] font-medium text-slate-300 block">Mode</span>
+                      <div className="grid grid-cols-2 gap-1 rounded-md border border-white/10 bg-white/[0.04] p-0.5">
+                        {(["standard", "vocal-focus"] as const).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            disabled={!noiseReductionEnabled}
+                            aria-pressed={noiseReductionMode === mode}
+                            onClick={() => onNoiseReductionModeChange?.(mode)}
+                            className={cn(
+                              "h-7 rounded text-[11px] font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed",
+                              noiseReductionMode === mode
+                                ? "bg-white/15 text-white"
+                                : "text-slate-400 hover:text-slate-100",
+                            )}
+                          >
+                            {mode === "standard" ? "Standard" : "Vocal Focus"}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
                   <div className="foom-inspector-card space-y-3.5">
